@@ -103,6 +103,8 @@ class PresenceEngine:
         self._last_manual_poll_at = None
         self._api_inflight = False
         self._api_gen = 0
+        self._api_fail_count = 0
+        self._api_retry_after = 0.0
 
         # 提醒状态：{rule_id: {"was_satisfied": bool, "last_triggered_at": Optional[float]}}
         self._reminder_state = {}
@@ -162,6 +164,7 @@ class PresenceEngine:
             self.cookie_valid = None
             self.api_error = ""
             self.last_remote_status = None
+            self._reset_api_backoff_locked()
         self._wakeup.set()
 
     def set_auto_switch_enabled(self, enabled: bool):
@@ -174,6 +177,7 @@ class PresenceEngine:
                 # 打开总开关时清除遗留状态，避免把旧状态误判为手动覆盖
                 self.last_set_status = None
                 self.manual_override_paused = False
+                self._reset_api_backoff_locked()
         self._wakeup.set()
 
     def pause_for(self, seconds: float = 1800.0):
@@ -195,6 +199,7 @@ class PresenceEngine:
             self.manual_override_paused = False
             self.timed_pause_until = 0.0
             self.last_set_status = None
+            self._reset_api_backoff_locked()
             self._append_history(
                 from_status=(self.last_remote_status or ("", ""))[0],
                 from_desc=(self.last_remote_status or ("", ""))[1],
@@ -352,6 +357,18 @@ class PresenceEngine:
                 return None
             return self._apply_remote_me_locked(me, exc)
 
+    def _reset_api_backoff_locked(self):
+        self._api_fail_count = 0
+        self._api_retry_after = 0.0
+
+    def _record_api_failure_locked(self, now: float):
+        self._api_fail_count += 1
+        base = max(5.0, float(self.get_min_switch_interval()))
+        cap = max(600.0, base)
+        exp = min(self._api_fail_count - 1, 10)
+        delay = min(cap, base * (2 ** exp))
+        self._api_retry_after = now + delay
+
     def _append_history(self, from_status, from_desc, to_status, to_desc, rule_name, reason):
         self.history.appendleft({
             "time": self._wall_time_fn(),
@@ -361,6 +378,30 @@ class PresenceEngine:
             "to_desc": to_desc or "",
             "rule": rule_name or "",
             "reason": reason or "",
+        })
+
+    def _append_failure_history(self, from_status, from_desc, to_status, to_desc, rule_name, base_reason):
+        """连续相同的失败原因只记一条并合并为「原因 (×N)」，避免刷屏。"""
+        base = str(base_reason or "切换失败")
+        if self.history:
+            head = self.history[0]
+            if head.get("is_failure") and head.get("raw_reason") == base:
+                cnt = int(head.get("fail_count", 1)) + 1
+                head["fail_count"] = cnt
+                head["time"] = self._wall_time_fn()
+                head["reason"] = "%s (×%d)" % (base, cnt)
+                return
+        self.history.appendleft({
+            "time": self._wall_time_fn(),
+            "from_status": from_status or "",
+            "from_desc": from_desc or "",
+            "to_status": to_status or "",
+            "to_desc": to_desc or "",
+            "rule": rule_name or "",
+            "reason": base,
+            "is_failure": True,
+            "raw_reason": base,
+            "fail_count": 1,
         })
 
     def step(self):
@@ -480,7 +521,7 @@ class PresenceEngine:
             elif self.api_error == "未配置 Cookie":
                 self.api_error = ""
 
-            if auto_on and self.vrc_running and has_api and not self._api_inflight:
+            if auto_on and self.vrc_running and has_api and not self._api_inflight and now >= self._api_retry_after:
                 need_switch = False
                 desired_pair = None
                 if not paused and self.effective_status != STATUS_KEEP:
@@ -546,22 +587,39 @@ class PresenceEngine:
         with self._lock:
             if self._api_gen != gen or self.api is not api:
                 return
-            remote_pair = self._apply_remote_me_locked(me, me_exc)
-            if remote_pair is None or self.manual_override_paused:
-                return
             cur_now = self._time_fn()
-            if not self.is_auto_switch_enabled() or not self.vrc_running:
+            remote_pair = self._apply_remote_me_locked(me, me_exc)
+            if remote_pair is None:
+                self._record_api_failure_locked(cur_now)
+                if plan["kind"] == "switch":
+                    dp = plan["desired_pair"]
+                    self._append_failure_history(
+                        from_status="-",
+                        from_desc="",
+                        to_status=dp[0],
+                        to_desc=dp[1],
+                        rule_name=plan["rule_name"],
+                        base_reason="切换失败: %s" % (self.api_error or "获取远端状态失败"),
+                    )
+                return
+
+            if self.manual_override_paused or not self.is_auto_switch_enabled() or not self.vrc_running:
+                self._reset_api_backoff_locked()
                 return
             if self.timed_pause_until > cur_now or self.effective_status == STATUS_KEEP:
+                self._reset_api_backoff_locked()
                 return
             desired_pair = (self.effective_status, truncate_status_description(self.effective_status_text))
             if desired_pair == self.last_set_status:
+                self._reset_api_backoff_locked()
                 return
             min_interval = self.get_min_switch_interval()
             interval_ok = (self.last_api_switch_at is None) or (cur_now - self.last_api_switch_at >= min_interval)
             if not interval_ok:
+                self._reset_api_backoff_locked()
                 return
             if remote_pair == desired_pair:
+                self._reset_api_backoff_locked()
                 self.last_set_status = desired_pair
                 return
             put_info = (self.me_uid, desired_pair[0], desired_pair[1], remote_pair, self.active_rule_name)
@@ -581,6 +639,7 @@ class PresenceEngine:
             if self._api_gen != gen or self.api is not api:
                 return
             if put_exc is None:
+                self._reset_api_backoff_locked()
                 desired_pair = (desired_status, desired_desc)
                 self.cookie_valid = True
                 self.api_error = ""
@@ -595,22 +654,21 @@ class PresenceEngine:
                     rule_name=rule_name,
                     reason="规则命中切换",
                 )
-            elif isinstance(put_exc, VRChatAPIError):
-                if put_exc.status == 401:
+            else:
+                self._record_api_failure_locked(self._time_fn())
+                if isinstance(put_exc, VRChatAPIError) and put_exc.status == 401:
                     self.cookie_valid = False
                     self.api_error = "Cookie 无效或已过期(401)"
                 else:
                     self.api_error = str(put_exc)
-                self._append_history(
+                self._append_failure_history(
                     from_status=remote_pair[0],
                     from_desc=remote_pair[1],
                     to_status=desired_status,
                     to_desc=desired_desc,
                     rule_name=rule_name,
-                    reason="切换失败: %s" % put_exc,
+                    base_reason="切换失败: %s" % put_exc,
                 )
-            else:
-                self.api_error = str(put_exc)
 
     def get_state(self) -> dict:
         now = self._time_fn()

@@ -1615,6 +1615,81 @@ def test_presence_rules_and_engine():
         t_step.join(timeout=2.0)
         check("阻塞请求释放后完成状态写入", b_api.put_calls == 1 and b_engine.last_set_status is not None)
 
+        # 5c. API 连续失败退避与历史合并防刷屏（PUT 失败 + GET 网络错误）
+        fail_clock = {"t": 3000.0, "wall": 1700001000.0}
+
+        class FailingAPI:
+            configured = True
+            def __init__(self, fail_get=False, fail_put=True):
+                self.fail_get = fail_get
+                self.fail_put = fail_put
+                self.me_calls = 0
+                self.put_calls = 0
+
+            def get_me(self):
+                self.me_calls += 1
+                if self.fail_get:
+                    raise vrchat_api.VRChatAPIError("HTTP 503", status=503)
+                return {"id": "usr_me", "status": "active", "statusDescription": "old"}
+
+            def update_status(self, user_id, status=None, status_description=None):
+                self.put_calls += 1
+                if self.fail_put:
+                    raise vrchat_api.VRChatAPIError("HTTP 500", status=500)
+                return {"id": user_id, "status": status, "statusDescription": status_description}
+
+        f_api_put = FailingAPI(fail_get=False, fail_put=True)
+        f_engine = PresenceEngine(
+            cfg, osc, matcher=matcher, api=f_api_put,
+            time_fn=lambda: fail_clock["t"],
+            wall_time_fn=lambda: fail_clock["wall"],
+            local_dt_fn=lambda: datetime(2026, 1, 2, 14, 0),
+            vrc_running_fn=lambda: True,
+            sound_fn=lambda: None,
+            vrc_check_interval=0.0,
+        )
+        cfg.set(True, "presence", "auto_switch_enabled")
+        cfg.set(60, "presence", "min_switch_interval")
+        for sec in range(61):  # 60 秒每秒 step 一次
+            fail_clock["t"] = 3000.0 + sec
+            f_engine.step()
+        check("PUT 连续失败时 60 秒假时钟内 API 调用不超过 2 次",
+              f_api_put.put_calls <= 2 and f_api_put.me_calls <= 2,
+              "me=%d put=%d" % (f_api_put.me_calls, f_api_put.put_calls))
+        # 第二次失败后应倍增到 120s（3060 + 120 = 3180），在 3179s 前不应再调
+        for sec in range(61, 180):
+            fail_clock["t"] = 3000.0 + sec
+            f_engine.step()
+        check("第2次失败后退避倍增到120秒内不重试", f_api_put.put_calls == 2, str(f_api_put.put_calls))
+        f_hist = f_engine.get_history()
+        check("连续相同失败原因在历史里合并防刷屏",
+              len(f_hist) == 1 and "×2" in f_hist[0]["reason"], repr(f_hist))
+
+        # 恢复后重置退避
+        f_api_put.fail_put = False
+        fail_clock["t"] = 3180.0
+        f_engine.step()
+        check("API 恢复成功后切换成功并重置退避",
+              f_api_put.put_calls == 3 and f_engine._api_fail_count == 0)
+
+        # GET /auth/user 网络异常退避
+        f_api_get = FailingAPI(fail_get=True, fail_put=False)
+        g_engine = PresenceEngine(
+            cfg, osc, matcher=matcher, api=f_api_get,
+            time_fn=lambda: fail_clock["t"],
+            wall_time_fn=lambda: fail_clock["wall"],
+            local_dt_fn=lambda: datetime(2026, 1, 2, 14, 0),
+            vrc_running_fn=lambda: True,
+            sound_fn=lambda: None,
+            vrc_check_interval=0.0,
+        )
+        for sec in range(61):
+            fail_clock["t"] = 4000.0 + sec
+            g_engine.step()
+        check("GET 连续失败时 60 秒假时钟内调用不超过 2 次且不刷屏历史",
+              f_api_get.me_calls <= 2 and len(g_engine.get_history()) == 1,
+              "me=%d hist=%d" % (f_api_get.me_calls, len(g_engine.get_history())))
+
         # 6. Matcher 因 presence 好友数条件拉取好友列表，并暴露房间信息
         cfg.set([], "rules")  # 无 exclude_friends 规则
         cfg.set([

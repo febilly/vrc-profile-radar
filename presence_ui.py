@@ -834,6 +834,8 @@ class PresenceTab(ttk.Frame):
     def _save_reminder_rules(self, rules, select_id=None):
         norm = normalize_reminder_rules(rules)
         self.config.set(norm, "presence", "reminder_rules")
+        if getattr(self.engine, "_demo_reminder_rules", None) is not None:
+            self.engine._demo_reminder_rules = None
         if select_id:
             self._selected_reminder_id = select_id
         self._reload_reminder_tree()
@@ -1016,6 +1018,8 @@ class PresenceTab(ttk.Frame):
             cur["append_radar_matches"] = bool(append_var.get())
             cur["conditions"] = cond_editor.get_conditions()
             self.config.set(normalize_reminder_rules(rules), "presence", "reminder_rules", defer=True)
+            if getattr(self.engine, "_demo_reminder_rules", None) is not None:
+                self.engine._demo_reminder_rules = None
             if self.reminder_tree.exists(rid):
                 tags = () if cur.get("enabled", True) else ("dim",)
                 self.reminder_tree.item(rid, values=self._reminder_tree_values(cur), tags=tags)

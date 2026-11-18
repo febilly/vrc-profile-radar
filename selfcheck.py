@@ -1415,6 +1415,8 @@ def test_presence_rules_and_engine():
     )
     check("占位符全部替换且 radar_matches 最多 3 人",
           formatted == "11分钟/5人/2友/闲着/Alice、Bob、Carol", formatted)
+    check("append_radar_matches 关闭时不附加雷达命中",
+          format_presence_text("{idle_min} 分钟没开口了", ctx, append_radar=False) == "11 分钟没开口了")
     check("append_radar_matches 有命中时附加提示",
           format_presence_text("{idle_min} 分钟没开口了", ctx, append_radar=True) == "11 分钟没开口了 · 房间里有 Alice、Bob、Carol 符合规则")
     check("append_radar_matches 无命中时不附加",
@@ -1431,6 +1433,8 @@ def test_presence_rules_and_engine():
         check("旧配置自动补全 presence.auto_switch_enabled=False", cfg.get("presence", "auto_switch_enabled") is False)
         check("旧配置自动补全默认状态规则(含兜底)", len(cfg.get("presence", "status_rules")) == 3)
         check("旧配置自动补全默认提醒规则", len(cfg.get("presence", "reminder_rules")) == 2)
+        check("默认长时间未开口提醒规则默认关闭 append_radar_matches",
+              all(r.get("append_radar_matches") is False for r in cfg.get("presence", "reminder_rules")))
 
         # 5. PresenceEngine：状态规则优先级、保持期、高优先级抢占、防抖间隔、手动覆盖、提醒、401
         fake_clock = {"t": 1000.0, "wall": 1700000000.0}
@@ -2048,11 +2052,13 @@ def test_presence_ui_overlay_and_demo():
         cfg.set(True, "radar", "enabled")
         ov.apply_settings()
 
-        # 提醒高亮与恢复
-        ov._handle({"type": "presence_reminder", "rule_name": "测试提醒", "text": "10 分钟没开口了"})
+        # 提醒高亮与恢复（默认不附加雷达命中名单）
+        ov._handle({"type": "presence_reminder", "rule_name": "长时间未开口", "text": "11 分钟没开口了"})
         root.update()
-        check("提醒触发时底部栏高亮并带铃铛前缀",
-              ov.presence_label.cget("text").startswith("🔔 ") and ov._presence_row.cget("bg") != theme.BG_CARD)
+        check("提醒触发时底部栏高亮并只显示简洁提醒文案",
+              ov.presence_label.cget("text") == "🔔 11 分钟没开口了"
+              and "房间里有" not in ov.presence_label.cget("text")
+              and ov._presence_row.cget("bg") != theme.BG_CARD)
         ov._clear_reminder_highlight()
         root.update()
         check("提醒恢复后底部栏还原深色背景",
@@ -2090,13 +2096,20 @@ def test_presence_ui_overlay_and_demo():
               "未收到 Voice" in win.presence_tab.live_speech_lbl.cget("text")
               and "收不到 VRChat 的 Voice" in win.presence_tab.live_api_warn_lbl.cget("text"))
 
-        # Demo FakeAPI.update_status & setup_presence 不修改真实配置
+        # Demo FakeAPI.update_status & setup_presence 不修改真实配置（且默认规则关闭 append_radar_matches）
         cfg.set(False, "presence", "auto_switch_enabled")
+        old_rem = list(cfg.get("presence", "reminder_rules") or [])
+        if old_rem:
+            old_rem[0] = dict(old_rem[0], append_radar_matches=True)
+            cfg.set(old_rem, "presence", "reminder_rules")
         osc2 = PresenceOSC(voice_threshold=0.05)
         eng2 = PresenceEngine(cfg, osc2, matcher=matcher, api=None, sound_fn=lambda: None)
         f_api2 = demo.setup_presence(eng2, osc2, config=cfg, matcher=matcher, run_script=False)
         check("demo.setup_presence 开启内存演示切换但不污染配置文件",
               eng2.is_auto_switch_enabled() is True and cfg.get("presence", "auto_switch_enabled") is False)
+        check("demo.setup_presence 默认提醒规则关闭 append_radar_matches 且不改写用户配置",
+              all(r.get("append_radar_matches") is False for r in eng2.get_reminder_rules())
+              and cfg.get("presence", "reminder_rules")[0].get("append_radar_matches") is True)
         res_st = f_api2.update_status("usr_me", status="busy", status_description="A" * 40)
         check("FakeAPI.update_status 正确更新并截断到 32 字符",
               res_st["status"] == "busy" and len(res_st["statusDescription"]) == 32 and f_api2.get_me()["status"] == "busy")

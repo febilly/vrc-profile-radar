@@ -119,6 +119,7 @@ class PresenceEngine:
         # Demo 模式下不修改真实 config 的局部覆盖开关
         self._demo_auto_switch = None
         self._demo_min_switch_interval = None
+        self._demo_reminder_rules = None
 
     # ---- 配置读取 ----
 
@@ -148,6 +149,8 @@ class PresenceEngine:
         return normalize_status_rules(self.config.get("presence", "status_rules", default=None))
 
     def get_reminder_rules(self):
+        if self.demo_mode and self._demo_reminder_rules is not None:
+            return normalize_reminder_rules(self._demo_reminder_rules)
         return normalize_reminder_rules(self.config.get("presence", "reminder_rules", default=None))
 
     def reload_settings(self):

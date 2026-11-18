@@ -211,11 +211,13 @@ def setup(matcher, config, console=False, include_plugin_demo=False):
 def setup_presence(engine, osc, config=None, matcher=None, console=False, run_script=True):
     """为状态切换引擎准备演示数据源与时间线（不启动真实 OSCQuery，不改写用户 config.json）。"""
     from presence_osc import PARAM_AFK, PARAM_MUTE, PARAM_VOICE
+    from presence_rules import default_reminder_rules
 
     fake_api = matcher.api if (matcher is not None and isinstance(matcher.api, FakeAPI)) else FakeAPI()
     engine.demo_mode = True
     engine._demo_auto_switch = True
     engine._demo_min_switch_interval = 1.0
+    engine._demo_reminder_rules = default_reminder_rules()
     engine._vrc_running_fn = lambda: True
     engine.vrc_running = True
     engine.set_api(fake_api)

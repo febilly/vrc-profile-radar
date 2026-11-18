@@ -576,7 +576,7 @@ def default_reminder_rules() -> List[dict]:
                 {"type": "players_count", "operator": ">=", "value": 2},
             ],
             "text": "{idle_min} 分钟没开口了",
-            "append_radar_matches": True,
+            "append_radar_matches": False,
             "play_sound": True,
             "cooldown_minutes": 10,
         },

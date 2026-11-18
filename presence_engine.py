@@ -704,7 +704,9 @@ class PresenceEngine:
             display_status = self.effective_status
             if display_status == STATUS_KEEP and self.last_remote_status:
                 display_status = self.last_remote_status[0] or STATUS_KEEP
-            if self.manual_override_paused or timed_left > 0:
+            no_voice = not bool(osc_snap.get("voice_received", False))
+            if self.manual_override_paused or timed_left > 0 or no_voice:
+                # 未收到 Voice 时不会切换状态，灯也显示为灰色，避免误以为已切到蓝灯
                 dot_color = "#888888"
             else:
                 dot_color = STATUS_COLORS.get(display_status, "#888888")

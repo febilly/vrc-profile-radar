@@ -2,7 +2,7 @@ r"""插件系统管理器与内置/外部插件支持。
 
 所有规则统一作为插件（内置插件与外部插件）运行：
 - 内置插件：关键词引擎、正则引擎、共同好友引擎（支持 {count} 占位符）、LLM引擎、排除过滤。
-- 外部插件：存储于用户数据目录 (%LOCALAPPDATA%\VRCProfileRadar\plugins) 或开发目录 (plugins_dev)。
+- 外部插件：存储于用户数据目录 (%LOCALAPPDATA%\VRCSocialAssistant\plugins) 或开发目录 (plugins_dev)。
 - 零重复拉取：插件通过上下文获取用户资料与共同好友关系，优先使用系统已有的本地与 SQLite 缓存。
 """
 import importlib.util

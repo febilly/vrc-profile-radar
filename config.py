@@ -1,4 +1,4 @@
-r"""配置读写。首次运行时在数据目录（%LOCALAPPDATA%\VRCProfileRadar）生成 config.json（含示例规则）。
+r"""配置读写。首次运行时在数据目录（%LOCALAPPDATA%\VRCSocialAssistant）生成 config.json（含示例规则）。
 
 自带防丢保护：每次保存都会在 backups/ 里镜像一份最新配置（config-latest.json）
 和每日快照（保留 7 天）；config.json 丢失或损坏时，启动会自动从最近的备份恢复，
@@ -11,7 +11,12 @@ import threading
 import time
 import uuid
 
-def get_default_data_dir():
+
+class DataMigrationError(RuntimeError):
+    """旧数据目录迁移失败时抛出，避免静默生成空配置导致用户以为规则丢失。"""
+
+
+def get_legacy_data_dir():
     local_appdata = os.environ.get("LOCALAPPDATA")
     if local_appdata:
         return os.path.join(local_appdata, "VRCProfileRadar")
@@ -19,6 +24,53 @@ def get_default_data_dir():
     if appdata:
         return os.path.join(appdata, "VRCProfileRadar")
     return os.path.join(os.path.expanduser("~"), ".vrc-profile-radar")
+
+
+def get_default_data_dir():
+    local_appdata = os.environ.get("LOCALAPPDATA")
+    if local_appdata:
+        return os.path.join(local_appdata, "VRCSocialAssistant")
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        return os.path.join(appdata, "VRCSocialAssistant")
+    return os.path.join(os.path.expanduser("~"), ".vrc-social-assistant")
+
+
+def migrate_legacy_data_dir(new_dir=None, old_dir=None):
+    """若新数据目录不存在而旧目录存在，则完整复制旧目录内容过来并保留旧目录。
+
+    复制过程先写入同级临时目录再原子重命名，失败时清理临时目录并抛出 DataMigrationError，
+    绝不静默降级为空配置。返回 True 表示执行了迁移，False 表示无需迁移。
+    """
+    new_dir = os.path.abspath(new_dir or get_default_data_dir())
+    old_dir = os.path.abspath(old_dir or get_legacy_data_dir())
+    if new_dir == old_dir:
+        return False
+    if os.path.exists(new_dir):
+        return False
+    if not os.path.isdir(old_dir):
+        return False
+
+    parent = os.path.dirname(new_dir)
+    staging = os.path.join(parent, ".%s.migrating-%d" % (os.path.basename(new_dir), os.getpid()))
+    try:
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        if os.path.exists(staging):
+            shutil.rmtree(staging)
+        shutil.copytree(old_dir, staging)
+        os.replace(staging, new_dir)
+        return True
+    except Exception as exc:
+        try:
+            if os.path.exists(staging):
+                shutil.rmtree(staging, ignore_errors=True)
+        except Exception:
+            pass
+        raise DataMigrationError(
+            "迁移旧数据目录失败（%s -> %s）：%s\n旧数据仍保留在原目录，请检查磁盘空间或文件占用后重试。"
+            % (old_dir, new_dir, exc)
+        ) from exc
 
 
 DATA_DIR = get_default_data_dir()
@@ -106,7 +158,11 @@ DEFAULT_CONFIG = {
 
 class Config:
     def __init__(self, path=None):
-        self.path = path or CONFIG_PATH
+        if path is None:
+            migrate_legacy_data_dir()
+            self.path = os.path.join(get_default_data_dir(), "config.json")
+        else:
+            self.path = path
         self.data_dir = os.path.dirname(os.path.abspath(self.path))
         self.backup_dir = os.path.join(self.data_dir, "backups")
         self._lock = threading.RLock()

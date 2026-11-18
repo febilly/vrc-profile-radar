@@ -511,8 +511,61 @@ def test_data_dir_properties():
 
         # 验证默认 DATA_DIR 位于系统标准目录且不与源码目录重合
         default_dir = config_mod.get_default_data_dir()
-        check("默认数据目录名称为 VRCProfileRadar", os.path.basename(default_dir) == "VRCProfileRadar")
+        check("默认数据目录名称为 VRCSocialAssistant", os.path.basename(default_dir) == "VRCSocialAssistant")
         check("默认数据目录不在代码自身目录下", os.path.abspath(default_dir) != os.path.abspath(os.path.dirname(__file__)))
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def test_data_dir_migration():
+    print("== 数据目录迁移 ==")
+    from unittest.mock import patch
+    tmpdir = tempfile.mkdtemp()
+    try:
+        old_dir = os.path.join(tmpdir, "VRCProfileRadar")
+        new_dir = os.path.join(tmpdir, "VRCSocialAssistant")
+        os.makedirs(os.path.join(old_dir, "cache", "avatars"), exist_ok=True)
+        os.makedirs(os.path.join(old_dir, "backups"), exist_ok=True)
+        with open(os.path.join(old_dir, "config.json"), "w", encoding="utf-8") as f:
+            f.write('{"rules": [{"id": "old1", "name": "旧规则"}]}')
+        with open(os.path.join(old_dir, "cache.db"), "wb") as f:
+            f.write(b"SQLITE_DUMMY")
+        with open(os.path.join(old_dir, "cache", "avatars", "u1.png"), "wb") as f:
+            f.write(b"PNG_DUMMY")
+        with open(os.path.join(old_dir, "backups", "config-latest.json"), "w", encoding="utf-8") as f:
+            f.write('{"rules": []}')
+
+        migrated = config_mod.migrate_legacy_data_dir(new_dir=new_dir, old_dir=old_dir)
+        check("新目录不存在而旧目录存在时执行迁移", migrated is True)
+        check("新目录包含 config.json", os.path.isfile(os.path.join(new_dir, "config.json")))
+        check("新目录包含 cache.db", os.path.isfile(os.path.join(new_dir, "cache.db")))
+        check("新目录包含头像缓存", os.path.isfile(os.path.join(new_dir, "cache", "avatars", "u1.png")))
+        check("新目录包含 backups", os.path.isfile(os.path.join(new_dir, "backups", "config-latest.json")))
+        check("旧目录保留不删", os.path.isdir(old_dir) and os.path.isfile(os.path.join(old_dir, "config.json")))
+
+        # 用 Config 加载迁移后的新目录，规则完整保留
+        cfg = config_mod.Config(os.path.join(new_dir, "config.json"))
+        check("迁移后规则完整读取", cfg.get("rules") and cfg.get("rules")[0]["name"] == "旧规则")
+
+        # 新目录已存在时不再覆盖
+        cfg.set([{"id": "new1", "name": "新规则"}], "rules")
+        migrated_again = config_mod.migrate_legacy_data_dir(new_dir=new_dir, old_dir=old_dir)
+        check("新目录已存在时不重复迁移", migrated_again is False)
+        cfg_reloaded = config_mod.Config(os.path.join(new_dir, "config.json"))
+        check("新目录内容未被旧目录覆盖", cfg_reloaded.get("rules")[0]["name"] == "新规则")
+
+        # 复制失败时抛出明确异常且不留下空配置目录
+        fail_new = os.path.join(tmpdir, "VRCSocialAssistantFail")
+        raised = False
+        with patch("shutil.copytree", side_effect=OSError("模拟磁盘已满")):
+            try:
+                config_mod.migrate_legacy_data_dir(new_dir=fail_new, old_dir=old_dir)
+            except config_mod.DataMigrationError as exc:
+                raised = "迁移旧数据目录失败" in str(exc) and "模拟磁盘已满" in str(exc)
+        check("复制失败抛出明确 DataMigrationError", raised)
+        check("失败后不留下空的新目录", not os.path.exists(fail_new))
+        check("失败后临时目录已清理", not any("migrating" in n for n in os.listdir(tmpdir)))
+        check("失败后旧目录仍完好", os.path.isfile(os.path.join(old_dir, "config.json")))
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 
@@ -1079,6 +1132,7 @@ def run():
     test_extract_json()
     test_config_backup()
     test_data_dir_properties()
+    test_data_dir_migration()
     test_overlay_logic()
     test_rules_import_export()
     test_dark_theme_styles()

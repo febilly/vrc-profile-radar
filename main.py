@@ -1,4 +1,4 @@
-"""VRChat Profile 雷达 —— 入口。
+"""VRC 社交助手（VRC Social Assistant）—— 入口。
 
 用法:
   python main.py                  # 悬浮窗 + 主面板
@@ -97,7 +97,7 @@ def run_gui(cfg, cache, matcher, demo):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="VRChat Profile 雷达")
+    parser = argparse.ArgumentParser(description="VRC 社交助手 (VRC Social Assistant)")
     parser.add_argument("--demo", action="store_true", help="演示模式（假数据）")
     parser.add_argument("--console", action="store_true", help="无界面控制台模式")
     parser.add_argument("--check", action="store_true", help="运行自检测试")
@@ -111,7 +111,21 @@ def main():
         import selfcheck
         sys.exit(0 if selfcheck.run() else 1)
 
-    cfg = config_mod.Config(args.config)
+    try:
+        cfg = config_mod.Config(args.config)
+    except config_mod.DataMigrationError as exc:
+        print("错误：%s" % exc, file=sys.stderr)
+        if not args.console:
+            try:
+                import tkinter as tk
+                from tkinter import messagebox
+                err_root = tk.Tk()
+                err_root.withdraw()
+                messagebox.showerror("VRC 社交助手 - 数据迁移失败", str(exc))
+                err_root.destroy()
+            except Exception:
+                pass
+        sys.exit(1)
     cache = CacheStore(cfg.cache_path)
     if args.clear_llm_cache:
         cache.clear_llm()

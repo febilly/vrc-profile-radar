@@ -1,4 +1,4 @@
-# VRChat Profile 雷达
+# VRC 社交助手（VRC Social Assistant）
 
 进入 VRChat 实例时自动扫描实例内所有玩家的资料（bio、链接等），按预设规则（关键词 / 正则 / 大模型 / 排除 / 共同好友）筛选，并在一个**深色小悬浮窗**里显示匹配到的人（头像、昵称、命中的规则）。
 
@@ -48,9 +48,9 @@ python main.py --clear-llm-cache  # 清空 LLM 结果缓存
 
 ## 配置
 
-所有配置都可以在主面板里改；也可以直接改数据目录下的 `config.json`（默认位于 `%LOCALAPPDATA%\VRCProfileRadar\config.json`，首次运行自动生成）。
+所有配置都可以在主面板里改；也可以直接改数据目录下的 `config.json`（默认位于 `%LOCALAPPDATA%\VRCSocialAssistant\config.json`，首次运行自动生成）。
 
-**数据与防丢保护**：程序配置、API Key、本地缓存（`cache.db` 与头像）统一存放在系统用户目录 `%LOCALAPPDATA%\VRCProfileRadar\` 中，不再存放在程序自身目录下，保证代码目录整洁且敏感 Key 不被提交。每次保存都会自动在数据目录下的 `backups/` 里镜像一份最新配置（`config-latest.json`）并保留最近 7 天的每日快照。如果 `config.json` 被误删或损坏，下次启动会自动从最近的备份恢复，规则不会丢。（想彻底重置的话，把 `%LOCALAPPDATA%\VRCProfileRadar\` 文件夹删掉即可。）
+**数据与防丢保护**：程序配置、API Key、本地缓存（`cache.db` 与头像）统一存放在系统用户目录 `%LOCALAPPDATA%\VRCSocialAssistant\` 中，不再存放在程序自身目录下，保证代码目录整洁且敏感 Key 不被提交。每次保存都会自动在数据目录下的 `backups/` 里镜像一份最新配置（`config-latest.json`）并保留最近 7 天的每日快照。如果 `config.json` 被误删或损坏，下次启动会自动从最近的备份恢复，规则不会丢。（想彻底重置的话，把 `%LOCALAPPDATA%\VRCSocialAssistant\` 文件夹删掉即可。）
 
 ### 1. Cookie
 

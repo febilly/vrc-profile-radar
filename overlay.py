@@ -58,7 +58,7 @@ class Overlay:
         self.avatar_px = theme.px(AVATAR_BASE)
 
         self.top = tk.Toplevel(root)
-        title = "VRChat Profile 雷达（悬浮窗）"
+        title = "VRC 社交助手（悬浮窗）"
         if getattr(root, "_demo", False):
             title += "（演示模式）"
         self.top.title(title)

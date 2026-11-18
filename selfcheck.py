@@ -1618,6 +1618,36 @@ def test_presence_rules_and_engine():
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def test_mainwindow_tabs():
+    print("== 主面板三标签页重组（雷达 / 状态切换 / 通用设置） ==")
+    import tkinter as tk
+    import theme
+    from main_window import MainWindow
+
+    tmpdir = tempfile.mkdtemp()
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        theme.init_scaling(root)
+        theme.apply_dark_style(root)
+        cfg = config_mod.Config(os.path.join(tmpdir, "cfg.json"))
+        cache = CacheStore(os.path.join(tmpdir, "cache.db"))
+        matcher = Matcher(cfg, cache, api=None)
+        win = MainWindow(root, cfg, matcher, apply_hooks=[matcher.reload_settings])
+        top_tabs = [win.notebook.tab(t, "text").strip() for t in win.notebook.tabs()]
+        check("顶层包含三大标签页(雷达/状态切换/通用设置)", top_tabs == ["雷达", "状态切换", "通用设置"], repr(top_tabs))
+        radar_tabs = [win.radar_notebook.tab(t, "text").strip() for t in win.radar_notebook.tabs()]
+        check("雷达子页包含 规则/房间/插件/雷达设置", radar_tabs == ["规则", "房间", "插件", "雷达设置"], repr(radar_tabs))
+        win.select_tab("presence")
+        check("select_tab 支持切换到状态切换页", win.notebook.index(win.notebook.select()) == 1)
+        win.radar_settings_tab.vars[("radar", "enabled")].set(False)
+        win.radar_settings_tab._on_radar_toggle()
+        check("取消勾选启用雷达即时写入配置并更新 matcher", cfg.get("radar", "enabled") is False and matcher.radar_enabled is False)
+    finally:
+        root.destroy()
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def run():
     print("开始自检（不联网、不依赖 VRChat）\n")
     test_log_parsing()
@@ -1632,6 +1662,7 @@ def run():
     test_data_dir_migration()
     test_presence_osc_and_api_status()
     test_presence_rules_and_engine()
+    test_mainwindow_tabs()
     test_overlay_logic()
     test_rules_import_export()
     test_dark_theme_styles()

@@ -1,7 +1,7 @@
-"""主面板：可视化规则编辑器 + 设置（Cookie / LLM / 扫描参数 / 悬浮窗外观）。
+"""主面板：雷达 / 状态切换 / 通用设置 三大顶层选项卡。
 
 所有更改即时生效并自动保存（内存立即更新、写盘防抖合并、副作用去抖应用），无保存按钮。
-与悬浮窗分离：悬浮窗只负责游戏内显示匹配结果；主面板负责配置，关掉即隐藏。
+与悬浮窗分离：悬浮窗只负责游戏内显示匹配结果与底部状态栏；主面板负责配置，关掉即退出。
 """
 import json
 import os
@@ -87,17 +87,19 @@ def tree_values(rule, matcher=None):
 
 
 class MainWindow:
-    def __init__(self, root, config, matcher, apply_hooks, overlay=None, on_quit=None):
+    def __init__(self, root, config, matcher, apply_hooks, overlay=None, on_quit=None,
+                 presence_engine=None):
         self.config = config
         self.matcher = matcher
         self.apply_hooks = list(apply_hooks)
         self.on_quit = on_quit
         self.overlay = overlay
+        self.presence_engine = presence_engine
 
         self.top = tk.Toplevel(root)
         self.top.title("VRC 社交助手" + ("（演示模式）" if getattr(root, "_demo", False) else ""))
-        w = int(config.get("ui", "main_w", default=760) * theme.SCALE)
-        h = int(config.get("ui", "main_h", default=600) * theme.SCALE)
+        w = int(config.get("ui", "main_w", default=820) * theme.SCALE)
+        h = int(config.get("ui", "main_h", default=640) * theme.SCALE)
         w = min(w, int(self.top.winfo_screenwidth() * 0.9))
         h = min(h, int(self.top.winfo_screenheight() * 0.9))
         self.top.geometry("%dx%d" % (w, h))
@@ -105,24 +107,76 @@ class MainWindow:
         # 关闭主窗口 = 退出整个程序（悬浮窗一并关闭）
         self.top.protocol("WM_DELETE_WINDOW", self._on_close)
 
-        notebook = ttk.Notebook(self.top)
-        notebook.pack(fill="both", expand=True, padx=8, pady=8)
-        self.rule_editor = RuleEditor(notebook, config, get_api=lambda: self.matcher.api,
-                                      on_rules_changed=self._on_rules_changed, matcher=matcher)
-        self.status_tab = StatusTab(notebook, matcher)
-        self.plugins_tab = PluginsTab(notebook, matcher, config,
-                                      on_plugins_changed=self._on_plugins_changed)
-        self.settings_tab = SettingsTab(notebook, config, matcher, self.apply_hooks,
-                                        overlay=overlay, on_rules_changed=self._on_rules_imported)
-        notebook.add(self.rule_editor, text=" 规则 ")
-        notebook.add(self.status_tab, text=" 状态 ")
-        notebook.add(self.plugins_tab, text=" 插件 ")
-        notebook.add(self.settings_tab, text=" 设置 ")
-        notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+        self.notebook = ttk.Notebook(self.top)
+        self.notebook.pack(fill="both", expand=True, padx=8, pady=8)
+
+        # ---- 1. 雷达（内置二级 Notebook：规则 / 房间 / 插件 / 雷达设置） ----
+        self.radar_tab = ttk.Frame(self.notebook)
+        self.radar_notebook = ttk.Notebook(self.radar_tab)
+        self.radar_notebook.pack(fill="both", expand=True, padx=4, pady=(6, 2))
+
+        self.rule_editor = RuleEditor(
+            self.radar_notebook, config, get_api=lambda: self.matcher.api,
+            on_rules_changed=self._on_rules_changed, matcher=matcher,
+        )
+        self.status_tab = StatusTab(self.radar_notebook, matcher)
+        self.plugins_tab = PluginsTab(
+            self.radar_notebook, matcher, config, on_plugins_changed=self._on_plugins_changed,
+        )
+        self.radar_settings_tab = RadarSettingsTab(
+            self.radar_notebook, config, matcher, self.apply_hooks,
+            on_rules_changed=self._on_rules_imported,
+        )
+        self.radar_notebook.add(self.rule_editor, text=" 规则 ")
+        self.radar_notebook.add(self.status_tab, text=" 房间 ")
+        self.radar_notebook.add(self.plugins_tab, text=" 插件 ")
+        self.radar_notebook.add(self.radar_settings_tab, text=" 雷达设置 ")
+        self.radar_notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+
+        # ---- 2. 状态切换 ----
+        if presence_engine is not None:
+            try:
+                from presence_ui import PresenceTab
+                self.presence_tab = PresenceTab(
+                    self.notebook, config, presence_engine, matcher=matcher,
+                    get_api=lambda: self.matcher.api,
+                )
+            except ImportError:
+                self.presence_tab = self._build_presence_placeholder()
+        else:
+            self.presence_tab = self._build_presence_placeholder()
+
+        # ---- 3. 通用设置 ----
+        self.general_settings_tab = GeneralSettingsTab(
+            self.notebook, config, matcher, self.apply_hooks, overlay=overlay,
+        )
+        self.settings_tab = self.general_settings_tab
+
+        self.notebook.add(self.radar_tab, text=" 雷达 ")
+        self.notebook.add(self.presence_tab, text=" 状态切换 ")
+        self.notebook.add(self.general_settings_tab, text=" 通用设置 ")
+        self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+
+    def _build_presence_placeholder(self):
+        frame = ttk.Frame(self.notebook, padding=16)
+        ttk.Label(frame, text="状态切换模块初始化中…", style="Dim.TLabel").pack(anchor="w")
+        return frame
+
+    def select_tab(self, tab_name):
+        mapping = {
+            "radar": self.radar_tab,
+            "presence": self.presence_tab,
+            "general": self.general_settings_tab,
+        }
+        target = mapping.get(tab_name)
+        if target is not None:
+            self.notebook.select(target)
 
     def _on_tab_changed(self, event=None):
         if hasattr(self, "rule_editor") and getattr(self.rule_editor, "_pending_wb", None):
             self.rule_editor._flush_wb()
+        if hasattr(self, "presence_tab") and hasattr(self.presence_tab, "flush_pending"):
+            self.presence_tab.flush_pending()
 
     def _on_plugins_changed(self):
         if hasattr(self, "rule_editor"):
@@ -141,6 +195,11 @@ class MainWindow:
                 self.status_tab._refresh()
             except Exception:
                 pass
+        if hasattr(self, "presence_tab") and hasattr(self.presence_tab, "refresh_radar_rules"):
+            try:
+                self.presence_tab.refresh_radar_rules()
+            except Exception:
+                pass
 
     def _on_rules_imported(self):
         self.rule_editor._reload_tree()
@@ -149,15 +208,20 @@ class MainWindow:
     def _reload_rules(self):
         self._on_rules_imported()
 
-    def show(self):
+    def show(self, tab=None):
         self.top.deiconify()
         self.top.lift()
         self.top.focus_force()
-        self.settings_tab.refresh()
+        self.general_settings_tab.refresh()
+        self.radar_settings_tab.refresh()
+        if tab:
+            self.select_tab(tab)
 
     def _on_close(self):
         if hasattr(self, "rule_editor") and getattr(self.rule_editor, "_pending_wb", None):
             self.rule_editor._flush_wb()
+        if hasattr(self, "presence_tab") and hasattr(self.presence_tab, "flush_pending"):
+            self.presence_tab.flush_pending()
         if self.on_quit:
             self.on_quit()
         else:
@@ -983,14 +1047,21 @@ class RulePickDialog(tk.Toplevel):
         self.destroy()
 
 
-class SettingsTab(ttk.Frame):
-    def __init__(self, parent, config, matcher, apply_hooks, overlay=None, on_rules_changed=None):
+class _BaseSettingsTab(ttk.Frame):
+    KEY_LABELS = {
+        ("llm", "batch_size"): "batch_size",
+        ("llm", "concurrency"): "并发数",
+        ("api", "profile_cache_hours"): "简介缓存有效期",
+        ("llm", "result_cache_max"): "LLM结果缓存上限",
+        ("api", "requests_per_second"): "API 请求频率",
+        ("scan", "debounce_seconds"): "进房防抖",
+    }
+
+    def __init__(self, parent, config, matcher, apply_hooks):
         super().__init__(parent, padding=8)
         self.config = config
         self.matcher = matcher
         self.apply_hooks = list(apply_hooks)
-        self.overlay = overlay
-        self.on_rules_changed = on_rules_changed
         self.vars = {}
         self._apply_after = None
         self._loading = False
@@ -1004,6 +1075,7 @@ class SettingsTab(ttk.Frame):
         self.canvas = canvas
         scroll = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
         page = ttk.Frame(canvas)
+        page.columnconfigure(0, weight=1)
         page.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
         canvas.create_window((0, 0), window=page, anchor="nw", tags="page")
         canvas.configure(yscrollcommand=scroll.set)
@@ -1011,13 +1083,8 @@ class SettingsTab(ttk.Frame):
         canvas.bind("<Configure>", lambda e: canvas.itemconfigure("page", width=e.width - 4))
         canvas.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
-        outer.rowconfigure(0, weight=1)
-
-        self._cookie_section(page, r=0)
-        self._llm_section(page, r=1)
-        self._scan_section(page, r=2)
-        self._overlay_section(page, r=3)
-        self._actions(page, r=4)
+        self.page = page
+        self.status_label = None
 
     def _section(self, page, r, title):
         box = ttk.Labelframe(page, text=title, padding=8)
@@ -1057,15 +1124,6 @@ class SettingsTab(ttk.Frame):
         self._schedule_apply()
         self._hint("更改即时生效")
 
-    KEY_LABELS = {
-        ("llm", "batch_size"): "batch_size",
-        ("llm", "concurrency"): "并发数",
-        ("api", "profile_cache_hours"): "简介缓存有效期",
-        ("llm", "result_cache_max"): "LLM结果缓存上限",
-        ("api", "requests_per_second"): "API 请求频率",
-        ("scan", "debounce_seconds"): "进房防抖",
-    }
-
     def _key_label(self, key):
         return self.KEY_LABELS.get(key, "/".join(key))
 
@@ -1083,88 +1141,57 @@ class SettingsTab(ttk.Frame):
                 self._hint("应用失败: %s" % exc, ERR)
                 return
 
-    def _export_rules(self):
-        rules = [Rule.from_dict(r) for r in self.config.rules if isinstance(r, dict)]
-        dlg = RulePickDialog(self, "导出规则：选择要导出的规则", rules, "导出…")
-        self.wait_window(dlg)
-        if dlg.result is None:
-            return
-        if not dlg.result:
-            self._hint("未选择任何规则", WARN)
-            return
-        path = filedialog.asksaveasfilename(
-            parent=self, title="导出规则", defaultextension=".json",
-            initialfile="rules-" + time.strftime("%Y%m%d") + ".json",
-            filetypes=[("JSON 规则文件", "*.json"), ("所有文件", "*.*")])
-        if not path:
-            return
-        try:
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(rules_payload([r.to_dict() for r in dlg.result]), f,
-                          ensure_ascii=False, indent=2)
-            self._hint("已导出 %d 条规则" % len(dlg.result), OK)
-        except OSError as exc:
-            self._hint("导出失败: %s" % exc, ERR)
-
-    def _import_rules(self):
-        path = filedialog.askopenfilename(
-            parent=self, title="导入规则",
-            filetypes=[("JSON 规则文件", "*.json"), ("所有文件", "*.*")])
-        if not path:
-            return
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-        except (OSError, ValueError) as exc:
-            self._hint("导入失败：文件无法读取（%s）" % exc, ERR)
-            return
-        parsed, invalid = load_rules_payload(data)
-        if not parsed:
-            self._hint("文件中没有可导入的规则（无效 %d 条）" % invalid, WARN)
-            return
-        dlg = RulePickDialog(self, "导入规则：选择要导入的规则", parsed, "导入…")
-        self.wait_window(dlg)
-        if dlg.result is None:
-            return
-        if not dlg.result:
-            self._hint("未选择任何规则", WARN)
-            return
-
-        existing = self.config.rules
-        used_ids = set()
-        existing_sigs = set()
-        for r in existing:
-            rule = Rule.from_dict(r)
-            used_ids.add(rule.id)
-            existing_sigs.add(rule_signature(rule))
-        imported, skipped = 0, 0
-        for rule in dlg.result:
-            sig = rule_signature(rule)
-            if sig in existing_sigs:
-                skipped += 1   # 与现有规则内容完全相同，去重跳过
-                continue
-            if rule.id in used_ids:
-                rule.id = self.config.new_rule_id()  # id 撞车但内容不同 -> 换新 id
-            existing.append(rule.to_dict())
-            used_ids.add(rule.id)
-            existing_sigs.add(sig)
-            imported += 1
-        if imported:
-            self.config.set(existing, "rules")
-            if self.on_rules_changed:
-                self.on_rules_changed()
-        self._hint("导入 %d 条，跳过重复 %d 条" % (imported, skipped), OK if imported else WARN)
-
     def _hint(self, text, color=FG_DIM):
-        self.status_label.config(text=text, foreground=color)
+        if self.status_label is not None:
+            self.status_label.config(text=text, foreground=color)
 
-    def _cookie_section(self, page, r):
-        box = self._section(page, r, "VRChat Cookie（浏览器登录 vrchat.com 后 F12 → 应用 → Cookie 复制）")
-        self._add_row(box, 0, "auth", ("cookies", "auth"), show="*")
-        self._add_row(box, 1, "twoFactorAuth（可留空）", ("cookies", "twoFactorAuth"), show="*")
-        self.cookie_result = ttk.Label(box, text="")
-        self.cookie_result.grid(row=2, column=1, sticky="w", pady=(2, 0))
-        btn(box, "测试 Cookie", self._test_cookie).grid(row=2, column=0, sticky="e", pady=(2, 0))
+    def refresh(self):
+        self._loading = True
+        try:
+            for key, var in self.vars.items():
+                value = self.config.get(*key, default=None)
+                if value is None:
+                    continue
+                if isinstance(var, tk.BooleanVar):
+                    var.set(bool(value))
+                else:
+                    var.set(str(value))
+        finally:
+            self._loading = False
+
+
+class RadarSettingsTab(_BaseSettingsTab):
+    def __init__(self, parent, config, matcher, apply_hooks, on_rules_changed=None):
+        super().__init__(parent, config, matcher, apply_hooks)
+        self.on_rules_changed = on_rules_changed
+        self._radar_section(self.page, r=0)
+        self._llm_section(self.page, r=1)
+        self._scan_section(self.page, r=2)
+        self._actions(self.page, r=3)
+
+    def _radar_section(self, page, r):
+        box = self._section(page, r, "雷达开关")
+        var = tk.BooleanVar(value=bool(self.config.get("radar", "enabled", default=True)))
+        self.vars[("radar", "enabled")] = var
+        ttk.Checkbutton(
+            box,
+            text="启用雷达（进房扫描玩家资料、在悬浮窗展示命中列表）",
+            variable=var,
+            command=self._on_radar_toggle,
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 3))
+        ttk.Label(
+            box,
+            text="关闭后不再拉取玩家资料，悬浮窗隐藏命中列表；房间人数/好友等基础信息仍保留供「状态切换」使用。",
+            style="Dim.TLabel",
+            wraplength=theme.px(560),
+        ).grid(row=1, column=0, columnspan=2, sticky="w")
+
+    def _on_radar_toggle(self):
+        if self._loading:
+            return
+        self.config.set(bool(self.vars[("radar", "enabled")].get()), "radar", "enabled")
+        self._apply_now()
+        self._hint("雷达设置已生效", OK)
 
     def _llm_section(self, page, r):
         box = self._section(page, r, "大模型（OpenAI 兼容接口，仅 AI 类规则需要）")
@@ -1183,8 +1210,116 @@ class SettingsTab(ttk.Frame):
         self._add_row(box, 2, "玩家简介缓存有效期（小时，过期后重新拉取资料）",
                       ("api", "profile_cache_hours"), width=8)
 
+    def _actions(self, page, r):
+        box = ttk.Frame(page)
+        box.grid(row=r, column=0, sticky="we")
+        self.status_label = ttk.Label(box, text="所有更改即时生效，自动保存", style="Dim.TLabel")
+        self.status_label.pack(side="left", padx=(4, 0))
+        btn(box, "清空 LLM 缓存", self._clear_llm).pack(side="right")
+        btn(box, "清空简介缓存", self._clear_profiles).pack(side="right", padx=(0, 8))
+        btn(box, "导入规则", self._import_rules).pack(side="right", padx=(0, 8))
+        btn(box, "导出规则", self._export_rules).pack(side="right", padx=(0, 8))
+
+    def _export_rules(self):
+        rules = [Rule.from_dict(r) for r in self.config.rules if isinstance(r, dict)]
+        dlg = RulePickDialog(self, "导出雷达规则：选择要导出的规则", rules, "导出…")
+        self.wait_window(dlg)
+        if dlg.result is None:
+            return
+        if not dlg.result:
+            self._hint("未选择任何规则", WARN)
+            return
+        path = filedialog.asksaveasfilename(
+            parent=self, title="导出雷达规则", defaultextension=".json",
+            initialfile="radar-rules-" + time.strftime("%Y%m%d") + ".json",
+            filetypes=[("JSON 规则文件", "*.json"), ("所有文件", "*.*")])
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(rules_payload([r.to_dict() for r in dlg.result]), f,
+                          ensure_ascii=False, indent=2)
+            self._hint("已导出 %d 条规则" % len(dlg.result), OK)
+        except OSError as exc:
+            self._hint("导出失败: %s" % exc, ERR)
+
+    def _import_rules(self):
+        path = filedialog.askopenfilename(
+            parent=self, title="导入雷达规则",
+            filetypes=[("JSON 规则文件", "*.json"), ("所有文件", "*.*")])
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError) as exc:
+            self._hint("导入失败：文件无法读取（%s）" % exc, ERR)
+            return
+        parsed, invalid = load_rules_payload(data)
+        if not parsed:
+            self._hint("文件中没有可导入的规则（无效 %d 条）" % invalid, WARN)
+            return
+        dlg = RulePickDialog(self, "导入雷达规则：选择要导入的规则", parsed, "导入…")
+        self.wait_window(dlg)
+        if dlg.result is None:
+            return
+        if not dlg.result:
+            self._hint("未选择任何规则", WARN)
+            return
+
+        existing = self.config.rules
+        used_ids = set()
+        existing_sigs = set()
+        for r in existing:
+            rule = Rule.from_dict(r)
+            used_ids.add(rule.id)
+            existing_sigs.add(rule_signature(rule))
+        imported, skipped = 0, 0
+        for rule in dlg.result:
+            sig = rule_signature(rule)
+            if sig in existing_sigs:
+                skipped += 1
+                continue
+            if rule.id in used_ids:
+                rule.id = self.config.new_rule_id()
+            existing.append(rule.to_dict())
+            used_ids.add(rule.id)
+            existing_sigs.add(sig)
+            imported += 1
+        if imported:
+            self.config.set(existing, "rules")
+            if self.on_rules_changed:
+                self.on_rules_changed()
+        self._hint("导入 %d 条，跳过重复 %d 条" % (imported, skipped), OK if imported else WARN)
+
+    def _clear_llm(self):
+        self.matcher.cache.clear_llm()
+        self._hint("LLM 缓存已清空", OK)
+
+    def _clear_profiles(self):
+        self.matcher.cache.clear_profiles()
+        self._hint("简介缓存已清空", OK)
+
+
+class GeneralSettingsTab(_BaseSettingsTab):
+    def __init__(self, parent, config, matcher, apply_hooks, overlay=None):
+        super().__init__(parent, config, matcher, apply_hooks)
+        self.overlay = overlay
+        self._cookie_section(self.page, r=0)
+        self._overlay_section(self.page, r=1)
+        self._data_section(self.page, r=2)
+        self._footer(self.page, r=3)
+
+    def _cookie_section(self, page, r):
+        box = self._section(page, r, "VRChat Cookie（浏览器登录 vrchat.com 后 F12 → 应用 → Cookie 复制）")
+        self._add_row(box, 0, "auth", ("cookies", "auth"), show="*")
+        self._add_row(box, 1, "twoFactorAuth（可留空）", ("cookies", "twoFactorAuth"), show="*")
+        self.cookie_result = ttk.Label(box, text="")
+        self.cookie_result.grid(row=2, column=1, sticky="w", pady=(2, 0))
+        btn(box, "测试 Cookie", self._test_cookie).grid(row=2, column=0, sticky="e", pady=(2, 0))
+
     def _overlay_section(self, page, r):
-        box = self._section(page, r, "悬浮窗")
+        box = self._section(page, r, "悬浮窗外观")
         ttk.Label(box, text="透明度").grid(row=0, column=0, sticky="e", padx=(0, 8), pady=3)
         alpha = float(self.config.get("ui", "alpha", default=0.9) or 0.9)
         self.alpha_var = tk.DoubleVar(value=alpha)
@@ -1214,6 +1349,47 @@ class SettingsTab(ttk.Frame):
         spin.pack(side="left")
         self.vars[("ui", "overlay_max_rows")].trace_add("write", lambda *_: self._on_max_rows())
         ttk.Label(row_box, text="行（超出后自动分列显示）").pack(side="left", padx=(6, 0))
+
+    def _data_section(self, page, r):
+        box = self._section(page, r, "数据目录与自动备份")
+        ttk.Label(box, text="数据目录").grid(row=0, column=0, sticky="e", padx=(0, 8), pady=3)
+        dir_var = tk.StringVar(value=getattr(self.config, "data_dir", ""))
+        dir_entry = ttk.Entry(box, textvariable=dir_var, state="readonly")
+        dir_entry.grid(row=0, column=1, sticky="we", pady=3)
+
+        btn_row = ttk.Frame(box)
+        btn_row.grid(row=1, column=1, sticky="w", pady=(4, 2))
+        btn(btn_row, "📂 打开数据目录", self._open_data_dir).pack(side="left")
+        btn(btn_row, "立即备份配置", self._backup_now).pack(side="left", padx=(8, 0))
+
+        ttk.Label(
+            box,
+            text="每次修改配置会自动镜像到 backups/config-latest.json 并保留最近 7 天每日快照；config.json 丢失或损坏时自动恢复。",
+            style="Dim.TLabel",
+            wraplength=theme.px(520),
+        ).grid(row=2, column=1, sticky="w", pady=(4, 0))
+
+    def _footer(self, page, r):
+        box = ttk.Frame(page)
+        box.grid(row=r, column=0, sticky="we")
+        self.status_label = ttk.Label(box, text="所有更改即时生效，自动保存", style="Dim.TLabel")
+        self.status_label.pack(side="left", padx=(4, 0))
+
+    def _open_data_dir(self):
+        path = getattr(self.config, "data_dir", "")
+        if path:
+            os.makedirs(path, exist_ok=True)
+            try:
+                os.startfile(path)
+            except Exception as exc:
+                self._hint("打开失败: %s" % exc, ERR)
+
+    def _backup_now(self):
+        try:
+            self.config.save()
+            self._hint("已备份到 %s" % getattr(self.config, "backup_dir", "backups"), OK)
+        except Exception as exc:
+            self._hint("备份失败: %s" % exc, ERR)
 
     def _on_alpha(self, _value=None):
         if self._loading:
@@ -1245,32 +1421,14 @@ class SettingsTab(ttk.Frame):
         self._hint("更改即时生效")
 
     def refresh(self):
-        """打开主面板时从配置回读一遍（悬浮窗菜单里改过的透明度等会同步到控件）。"""
+        super().refresh()
         self._loading = True
         try:
-            for key, var in self.vars.items():
-                value = self.config.get(*key, default=None)
-                if value is None:
-                    continue
-                if isinstance(var, tk.BooleanVar):
-                    var.set(bool(value))
-                else:
-                    var.set(str(value))
             alpha = float(self.config.get("ui", "alpha", default=0.9) or 0.9)
             self.alpha_var.set(alpha)
             self.alpha_label.config(text="%d%%" % round(alpha * 100))
         finally:
             self._loading = False
-
-    def _actions(self, page, r):
-        box = ttk.Frame(page)
-        box.grid(row=r, column=0, sticky="we")
-        self.status_label = ttk.Label(box, text="所有更改即时生效，自动保存")
-        self.status_label.pack(side="left", padx=(10, 0))
-        btn(box, "清空 LLM 缓存", self._clear_llm).pack(side="right")
-        btn(box, "清空简介缓存", self._clear_profiles).pack(side="right", padx=(0, 8))
-        btn(box, "导入规则", self._import_rules).pack(side="right", padx=(0, 8))
-        btn(box, "导出规则", self._export_rules).pack(side="right", padx=(0, 8))
 
     def _test_cookie(self):
         from vrchat_api import VRChatAPI
@@ -1290,13 +1448,8 @@ class SettingsTab(ttk.Frame):
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _clear_llm(self):
-        self.matcher.cache.clear_llm()
-        self._hint("LLM 缓存已清空", OK)
 
-    def _clear_profiles(self):
-        self.matcher.cache.clear_profiles()
-        self._hint("简介缓存已清空", OK)
+SettingsTab = GeneralSettingsTab
 
 
 class PluginsTab(ttk.Frame):

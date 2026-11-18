@@ -101,6 +101,8 @@ class PresenceEngine:
         self.manual_override_paused = False
         self.timed_pause_until = 0.0
         self._last_manual_poll_at = None
+        self._api_inflight = False
+        self._api_gen = 0
 
         # 提醒状态：{rule_id: {"was_satisfied": bool, "last_triggered_at": Optional[float]}}
         self._reminder_state = {}
@@ -155,6 +157,7 @@ class PresenceEngine:
     def set_api(self, api):
         with self._lock:
             self.api = api
+            self._api_gen += 1
             self.me_uid = ""
             self.cookie_valid = None
             self.api_error = ""
@@ -277,23 +280,23 @@ class PresenceEngine:
             local_weekday=dt.weekday(),
         )
 
-    def _poll_remote_status(self):
-        """调用 GET /auth/user 获取当前用户 id、status、statusDescription，并更新手动覆盖状态。"""
-        if not self.api or not getattr(self.api, "configured", False):
-            self.cookie_valid = False
-            self.api_error = "未配置 Cookie"
-            return None
+    @staticmethod
+    def _fetch_remote_me(api):
+        """无锁执行 GET /auth/user，返回 (me_dict_or_None, exc_or_None)。"""
         try:
-            me = self.api.get_me()
-        except VRChatAPIError as exc:
-            if exc.status == 401:
+            me = api.get_me()
+            return (me if isinstance(me, dict) else None), None
+        except Exception as exc:
+            return None, exc
+
+    def _apply_remote_me_locked(self, me, exc):
+        """在持有 self._lock 时应用 GET /auth/user 结果并检查手动覆盖。"""
+        if exc is not None:
+            if isinstance(exc, VRChatAPIError) and exc.status == 401:
                 self.cookie_valid = False
                 self.api_error = "Cookie 无效或已过期(401)"
             else:
                 self.api_error = str(exc)
-            return None
-        except Exception as exc:
-            self.api_error = str(exc)
             return None
 
         if not isinstance(me, dict):
@@ -332,6 +335,23 @@ class PresenceEngine:
                     )
         return remote_pair
 
+    def _poll_remote_status(self):
+        """调用 GET /auth/user 获取当前用户 id、status、statusDescription，并更新手动覆盖状态（不持锁发网络请求）。"""
+        with self._lock:
+            api = self.api
+            gen = self._api_gen
+            if not api or not getattr(api, "configured", False):
+                self.cookie_valid = False
+                self.api_error = "未配置 Cookie"
+                return None
+
+        me, exc = self._fetch_remote_me(api)
+
+        with self._lock:
+            if self._api_gen != gen or self.api is not api:
+                return None
+            return self._apply_remote_me_locked(me, exc)
+
     def _append_history(self, from_status, from_desc, to_status, to_desc, rule_name, reason):
         self.history.appendleft({
             "time": self._wall_time_fn(),
@@ -344,9 +364,10 @@ class PresenceEngine:
         })
 
     def step(self):
-        """执行一次完整评估（线程安全，可在测试中手动驱动）。"""
+        """执行一次完整评估（线程安全，网络请求在锁外执行以免阻塞界面）。"""
         now = self._time_fn()
         triggered_reminders = []
+        api_plan = None
 
         with self._lock:
             self._refresh_vrc_running(now)
@@ -447,7 +468,7 @@ class PresenceEngine:
 
             self._rule_eval = new_eval
 
-            # 4. 自动切换 VRChat 状态（含全局保护）
+            # 4. 计划自动切换 / 手动覆盖轮询（不持锁发起网络请求）
             auto_on = self.is_auto_switch_enabled()
             paused = self.manual_override_paused or (self.timed_pause_until > now)
             has_api = self.api is not None and bool(getattr(self.api, "configured", False))
@@ -459,66 +480,43 @@ class PresenceEngine:
             elif self.api_error == "未配置 Cookie":
                 self.api_error = ""
 
-            if auto_on and self.vrc_running and has_api:
-                # 周期性（~2分钟）检查是否手动修改或恢复
-                if (self.last_set_status is not None or self.manual_override_paused) and (
-                    self._last_manual_poll_at is None or (now - self._last_manual_poll_at >= self.manual_poll_interval)
-                ):
-                    self._last_manual_poll_at = now
-                    self._poll_remote_status()
-                    paused = self.manual_override_paused or (self.timed_pause_until > now)
-
+            if auto_on and self.vrc_running and has_api and not self._api_inflight:
+                need_switch = False
+                desired_pair = None
                 if not paused and self.effective_status != STATUS_KEEP:
                     desired_status = self.effective_status
                     desired_desc = truncate_status_description(self.effective_status_text)
                     desired_pair = (desired_status, desired_desc)
-
                     if desired_pair != self.last_set_status:
                         min_interval = self.get_min_switch_interval()
                         interval_ok = (self.last_api_switch_at is None) or (now - self.last_api_switch_at >= min_interval)
                         if interval_ok:
-                            # 切换前必查一次当前 status / statusDescription，防手动覆盖
-                            self._last_manual_poll_at = now
-                            remote_pair = self._poll_remote_status()
-                            if remote_pair is not None and not self.manual_override_paused:
-                                if remote_pair == desired_pair:
-                                    self.last_set_status = desired_pair
-                                else:
-                                    try:
-                                        self.api.update_status(
-                                            self.me_uid,
-                                            status=desired_status,
-                                            status_description=desired_desc,
-                                        )
-                                        self.cookie_valid = True
-                                        self.api_error = ""
-                                        self.last_set_status = desired_pair
-                                        self.last_remote_status = desired_pair
-                                        self.last_api_switch_at = now
-                                        self._append_history(
-                                            from_status=remote_pair[0],
-                                            from_desc=remote_pair[1],
-                                            to_status=desired_status,
-                                            to_desc=desired_desc,
-                                            rule_name=self.active_rule_name,
-                                            reason="规则命中切换",
-                                        )
-                                    except VRChatAPIError as exc:
-                                        if exc.status == 401:
-                                            self.cookie_valid = False
-                                            self.api_error = "Cookie 无效或已过期(401)"
-                                        else:
-                                            self.api_error = str(exc)
-                                        self._append_history(
-                                            from_status=remote_pair[0],
-                                            from_desc=remote_pair[1],
-                                            to_status=desired_status,
-                                            to_desc=desired_desc,
-                                            rule_name=self.active_rule_name,
-                                            reason="切换失败: %s" % exc,
-                                        )
-                                    except Exception as exc:
-                                        self.api_error = str(exc)
+                            need_switch = True
+
+                need_poll = (self.last_set_status is not None or self.manual_override_paused) and (
+                    self._last_manual_poll_at is None or (now - self._last_manual_poll_at >= self.manual_poll_interval)
+                )
+
+                if need_switch:
+                    self._last_manual_poll_at = now
+                    self._api_inflight = True
+                    api_plan = {
+                        "kind": "switch",
+                        "api": self.api,
+                        "gen": self._api_gen,
+                        "desired_pair": desired_pair,
+                        "rule_name": self.active_rule_name,
+                        "now": now,
+                    }
+                elif need_poll:
+                    self._last_manual_poll_at = now
+                    self._api_inflight = True
+                    api_plan = {
+                        "kind": "poll",
+                        "api": self.api,
+                        "gen": self._api_gen,
+                        "now": now,
+                    }
 
         for rem in triggered_reminders:
             if rem.get("play_sound") and self._sound_fn:
@@ -529,6 +527,90 @@ class PresenceEngine:
             self._emit(rem)
 
         self._emit_state()
+
+        if api_plan is not None:
+            try:
+                self._run_api_plan(api_plan)
+            finally:
+                with self._lock:
+                    self._api_inflight = False
+            self._emit_state()
+
+    def _run_api_plan(self, plan):
+        """在无锁状态下执行计划好的 GET / PUT，仅在读写内存状态时短暂持锁。"""
+        api = plan["api"]
+        gen = plan["gen"]
+        me, me_exc = self._fetch_remote_me(api)
+
+        put_info = None
+        with self._lock:
+            if self._api_gen != gen or self.api is not api:
+                return
+            remote_pair = self._apply_remote_me_locked(me, me_exc)
+            if remote_pair is None or self.manual_override_paused:
+                return
+            cur_now = self._time_fn()
+            if not self.is_auto_switch_enabled() or not self.vrc_running:
+                return
+            if self.timed_pause_until > cur_now or self.effective_status == STATUS_KEEP:
+                return
+            desired_pair = (self.effective_status, truncate_status_description(self.effective_status_text))
+            if desired_pair == self.last_set_status:
+                return
+            min_interval = self.get_min_switch_interval()
+            interval_ok = (self.last_api_switch_at is None) or (cur_now - self.last_api_switch_at >= min_interval)
+            if not interval_ok:
+                return
+            if remote_pair == desired_pair:
+                self.last_set_status = desired_pair
+                return
+            put_info = (self.me_uid, desired_pair[0], desired_pair[1], remote_pair, self.active_rule_name)
+
+        uid, desired_status, desired_desc, remote_pair, rule_name = put_info
+        put_exc = None
+        try:
+            api.update_status(
+                uid,
+                status=desired_status,
+                status_description=desired_desc,
+            )
+        except Exception as exc:
+            put_exc = exc
+
+        with self._lock:
+            if self._api_gen != gen or self.api is not api:
+                return
+            if put_exc is None:
+                desired_pair = (desired_status, desired_desc)
+                self.cookie_valid = True
+                self.api_error = ""
+                self.last_set_status = desired_pair
+                self.last_remote_status = desired_pair
+                self.last_api_switch_at = plan["now"]
+                self._append_history(
+                    from_status=remote_pair[0],
+                    from_desc=remote_pair[1],
+                    to_status=desired_status,
+                    to_desc=desired_desc,
+                    rule_name=rule_name,
+                    reason="规则命中切换",
+                )
+            elif isinstance(put_exc, VRChatAPIError):
+                if put_exc.status == 401:
+                    self.cookie_valid = False
+                    self.api_error = "Cookie 无效或已过期(401)"
+                else:
+                    self.api_error = str(put_exc)
+                self._append_history(
+                    from_status=remote_pair[0],
+                    from_desc=remote_pair[1],
+                    to_status=desired_status,
+                    to_desc=desired_desc,
+                    rule_name=rule_name,
+                    reason="切换失败: %s" % put_exc,
+                )
+            else:
+                self.api_error = str(put_exc)
 
     def get_state(self) -> dict:
         now = self._time_fn()

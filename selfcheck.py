@@ -1569,6 +1569,52 @@ def test_presence_rules_and_engine():
         check("API 401 暴露 cookie_valid=False", engine.cookie_valid is False and "401" in engine.api_error)
         api.fail_401 = False
 
+        # 5b. 锁分离与并发防护：网络请求阻塞期间 get_state() 不被卡住且不并发发第二个请求
+        blocking_started = threading.Event()
+        blocking_release = threading.Event()
+
+        class BlockingAPI:
+            configured = True
+            def __init__(self):
+                self.me_calls = 0
+                self.put_calls = 0
+
+            def get_me(self):
+                self.me_calls += 1
+                blocking_started.set()
+                blocking_release.wait(timeout=5.0)
+                return {"id": "usr_me", "status": "active", "statusDescription": "orig"}
+
+            def update_status(self, user_id, status=None, status_description=None):
+                self.put_calls += 1
+                return {"id": user_id, "status": status, "statusDescription": status_description}
+
+        b_api = BlockingAPI()
+        b_engine = PresenceEngine(
+            cfg, osc, matcher=matcher, api=b_api,
+            time_fn=lambda: fake_clock["t"],
+            wall_time_fn=lambda: fake_clock["wall"],
+            local_dt_fn=lambda: datetime(2026, 1, 2, 14, 0),
+            vrc_running_fn=lambda: True,
+            sound_fn=lambda: None,
+            vrc_check_interval=0.0,
+        )
+        cfg.set(True, "presence", "auto_switch_enabled")
+        t_step = threading.Thread(target=b_engine.step, daemon=True)
+        t_step.start()
+        entered = blocking_started.wait(timeout=2.0)
+        t0 = time.monotonic()
+        st_during_block = b_engine.get_state()
+        dt_get_state = time.monotonic() - t0
+        # 阻塞期间再调一次 step() 不应触发第二个并发请求
+        b_engine.step()
+        check("网络请求阻塞期间已进入 API 调用", entered)
+        check("网络请求阻塞期间 get_state() 在 0.2 秒内返回", dt_get_state < 0.2 and isinstance(st_during_block, dict), "%.3fs" % dt_get_state)
+        check("_api_inflight 期间并发 step() 不重发请求", b_api.me_calls == 1, str(b_api.me_calls))
+        blocking_release.set()
+        t_step.join(timeout=2.0)
+        check("阻塞请求释放后完成状态写入", b_api.put_calls == 1 and b_engine.last_set_status is not None)
+
         # 6. Matcher 因 presence 好友数条件拉取好友列表，并暴露房间信息
         cfg.set([], "rules")  # 无 exclude_friends 规则
         cfg.set([

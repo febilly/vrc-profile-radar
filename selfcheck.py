@@ -1648,6 +1648,144 @@ def test_mainwindow_tabs():
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def test_presence_ui_overlay_and_demo():
+    print("== 状态切换UI、悬浮窗底部栏/折叠细线与演示模式 ==")
+    import tkinter as tk
+    import theme
+    import demo
+    from overlay import Overlay
+    from main_window import MainWindow
+    from presence_osc import PresenceOSC, PARAM_MUTE, PARAM_AFK, PARAM_VOICE
+    from presence_engine import PresenceEngine
+    from presence_ui import PresenceTab
+
+    tmpdir = tempfile.mkdtemp()
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        theme.init_scaling(root)
+        theme.apply_dark_style(root)
+        cfg = config_mod.Config(os.path.join(tmpdir, "cfg.json"))
+        cache = CacheStore(os.path.join(tmpdir, "cache.db"))
+
+        fake_t = {"t": 500.0}
+        fake_vrc = {"running": True}
+        fake_api = demo.FakeAPI(latency=0.0)
+        matcher = Matcher(cfg, cache, api=fake_api, time_fn=lambda: fake_t["t"])
+        osc = PresenceOSC(voice_threshold=0.05, time_fn=lambda: fake_t["t"])
+        engine = PresenceEngine(
+            cfg, osc, matcher=matcher, api=fake_api,
+            time_fn=lambda: fake_t["t"],
+            vrc_running_fn=lambda: fake_vrc["running"],
+            sound_fn=lambda: None,
+            eval_interval=0.1,
+            demo_mode=True,
+        )
+        engine._demo_auto_switch = True
+        engine._demo_min_switch_interval = 0.0
+
+        # 初始 OSC + 说话触发「聊天中」
+        osc.handle_osc_message(PARAM_MUTE, False)
+        osc.handle_osc_message(PARAM_AFK, False)
+        osc.handle_osc_message(PARAM_VOICE, 0.3)
+        osc.speech.seed_demo_state(recent_duration=6.5, idle_seconds=0.1)
+        engine.step()
+
+        ov = Overlay(root, cfg, matcher, open_main=lambda tab=None: None, on_quit=lambda: None, presence_engine=engine)
+        win = MainWindow(root, cfg, matcher, apply_hooks=[matcher.reload_settings, engine.reload_settings, ov.apply_settings],
+                         overlay=ov, presence_engine=engine)
+
+        check("主面板加载真实 PresenceTab", isinstance(win.presence_tab, PresenceTab))
+        sub_tabs = [win.presence_tab.sub_notebook.tab(t, "text").strip() for t in win.presence_tab.sub_notebook.tabs()]
+        check("状态切换包含三个子页(状态规则/提醒规则/切换记录)", sub_tabs == ["状态规则", "提醒规则", "切换记录"], repr(sub_tabs))
+
+        # 选中 status-chatting，验证实时绿 ✓，然后切为空闲验证红 ✕
+        win.presence_tab.status_tree.selection_set("status-chatting")
+        win.presence_tab._on_select_status_rule()
+        win.presence_tab.refresh_live()
+        root.update()
+        check("实时状态面板显示当前命中规则", "聊天中" in win.presence_tab.live_rule_lbl.cget("text"))
+        check("实时状态面板显示 OSC 在线", "OSC: 在线" in win.presence_tab.live_sys_lbl.cget("text"))
+        check("无警告时 live_api_warn_lbl 为空", win.presence_tab.live_api_warn_lbl.cget("text") == "")
+        cond_lbl = win.presence_tab._status_cond_editor._row_widgets[0]["status_lbl"]
+        check("命中条件实时显示绿色 ✓", cond_lbl.cget("text").startswith("✓") and cond_lbl.cget("fg") == theme.OK)
+
+        # 变为沉默空闲 -> 不再命中聊天中，条件应变为红 ✕（且不破坏状态编辑器）
+        osc.handle_osc_message(PARAM_VOICE, 0.0)
+        osc.speech.seed_demo_state(recent_duration=0.0, idle_seconds=120.0)
+        fake_t["t"] = 600.0
+        with engine._lock:
+            engine.hold_until = 0.0
+        engine.step()
+        win.presence_tab.refresh_live()
+        root.update()
+        check("未命中条件实时更新为红色 ✕", cond_lbl.cget("text").startswith("✕") and cond_lbl.cget("fg") == theme.ERR)
+        check("切换记录树包含状态切换历史", len(win.presence_tab.history_tree.get_children()) >= 1)
+
+        # 悬浮窗底部栏与折叠细线测试
+        check("默认 reminder=True 时显示底部 presence_bar", ov.presence_bar.winfo_manager() == "pack")
+        engine._demo_auto_switch = False
+        cfg.set(False, "presence", "reminder_enabled")
+        ov._presence_state = engine.get_state()
+        ov._refresh_presence_bar()
+        root.update()
+        check("自动切换与提醒全关时隐藏底部 presence_bar", ov.presence_bar.winfo_manager() == "")
+
+        cfg.set(True, "presence", "reminder_enabled")
+        engine._demo_auto_switch = True
+        ov._presence_state = engine.get_state()
+        ov._refresh_presence_bar()
+        root.update()
+        check("重新开启后底部 presence_bar 恢复显示", ov.presence_bar.winfo_manager() == "pack")
+
+        # 关闭雷达时仅隐藏雷达 body，保留底部 presence_bar
+        cfg.set(False, "radar", "enabled")
+        ov.apply_settings()
+        root.update()
+        check("关闭雷达后隐藏雷达主体保留底部栏", ov.body.winfo_manager() == "" and ov.presence_bar.winfo_manager() == "pack")
+        cfg.set(True, "radar", "enabled")
+        ov.apply_settings()
+
+        # 提醒高亮与恢复
+        ov._handle({"type": "presence_reminder", "rule_name": "测试提醒", "text": "10 分钟没开口了"})
+        root.update()
+        check("提醒触发时底部栏高亮并带铃铛前缀",
+              ov.presence_label.cget("text").startswith("🔔 ") and ov._presence_row.cget("bg") != theme.BG_CARD)
+        ov._clear_reminder_highlight()
+        root.update()
+        check("提醒恢复后底部栏还原深色背景",
+              not ov.presence_label.cget("text").startswith("🔔 ") and ov._presence_row.cget("bg") == theme.BG_CARD)
+
+        # 折叠为细色条与展开
+        ov.toggle_collapse()
+        root.update()
+        check("折叠时隐藏雷达主体与底部栏并显示细色条",
+              ov.body.winfo_manager() == ""
+              and ov.presence_bar.winfo_manager() == ""
+              and ov.collapsed_line.winfo_manager() == "pack"
+              and ov.collapsed_line.cget("bg") == ov._presence_dot_color)
+        ov.toggle_collapse()
+        root.update()
+        check("展开后恢复雷达主体与底部栏",
+              ov.body.winfo_manager() == "pack"
+              and ov.presence_bar.winfo_manager() == "pack"
+              and ov.collapsed_line.winfo_manager() == "")
+
+        # Demo FakeAPI.update_status & setup_presence 不修改真实配置
+        cfg.set(False, "presence", "auto_switch_enabled")
+        osc2 = PresenceOSC(voice_threshold=0.05)
+        eng2 = PresenceEngine(cfg, osc2, matcher=matcher, api=None, sound_fn=lambda: None)
+        f_api2 = demo.setup_presence(eng2, osc2, config=cfg, matcher=matcher, run_script=False)
+        check("demo.setup_presence 开启内存演示切换但不污染配置文件",
+              eng2.is_auto_switch_enabled() is True and cfg.get("presence", "auto_switch_enabled") is False)
+        res_st = f_api2.update_status("usr_me", status="busy", status_description="A" * 40)
+        check("FakeAPI.update_status 正确更新并截断到 32 字符",
+              res_st["status"] == "busy" and len(res_st["statusDescription"]) == 32 and f_api2.get_me()["status"] == "busy")
+    finally:
+        root.destroy()
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def run():
     print("开始自检（不联网、不依赖 VRChat）\n")
     test_log_parsing()
@@ -1663,6 +1801,7 @@ def run():
     test_presence_osc_and_api_status()
     test_presence_rules_and_engine()
     test_mainwindow_tabs()
+    test_presence_ui_overlay_and_demo()
     test_overlay_logic()
     test_rules_import_export()
     test_dark_theme_styles()

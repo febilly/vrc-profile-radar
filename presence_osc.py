@@ -121,6 +121,22 @@ class SpeechTracker:
                     total += cur - s
             return total
 
+    def seed_demo_state(self, recent_duration=0.0, idle_seconds=None):
+        """演示模式专用：注入虚拟说话区间或空闲时长，不影响真实运行逻辑。"""
+        with self._lock:
+            now = self._time_fn()
+            self._intervals.clear()
+            self.is_speaking = False
+            self._current_start = None
+            if recent_duration > 0:
+                end_t = now - max(0.0, float(idle_seconds or 0.0))
+                start_t = end_t - float(recent_duration)
+                self._intervals.append((start_t, end_t))
+                self._last_speech_end = end_t
+            elif idle_seconds is not None:
+                self._last_speech_end = now - max(0.0, float(idle_seconds))
+                self._start_time = min(self._start_time, self._last_speech_end)
+
 
 def extract_oscjson_value(data, path):
     """从 VRChat OSCQuery JSON 响应中提取 VALUE[0]。

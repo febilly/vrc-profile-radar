@@ -94,9 +94,29 @@ class FakeAPI:
         self.latency = latency
         all_profiles = list(CANNED_PROFILES) + list(extra_profiles or [])
         self.by_id = {p["id"]: p for p in all_profiles}
+        self.status = "join me"
+        self.status_description = "演示初始状态"
 
     def get_me(self):
-        return {"displayName": "DemoLocalUser", "id": LOCAL_UID}
+        return {
+            "displayName": "DemoLocalUser",
+            "id": LOCAL_UID,
+            "status": self.status,
+            "statusDescription": self.status_description,
+        }
+
+    def update_status(self, user_id, status=None, status_description=None):
+        from vrchat_api import truncate_status_description
+        if status is not None:
+            self.status = str(status)
+        if status_description is not None:
+            self.status_description = truncate_status_description(status_description)
+        return {
+            "id": user_id or LOCAL_UID,
+            "displayName": "DemoLocalUser",
+            "status": self.status,
+            "statusDescription": self.status_description,
+        }
 
     def get_friends(self):
         """假好友列表：Alice 是 Cookie 账号（演示里即本机账号）的好友。"""
@@ -186,3 +206,55 @@ def setup(matcher, config, console=False, include_plugin_demo=False):
     threading.Thread(target=script, daemon=True, name="DemoScript").start()
     if console:
         print("演示模式：脚本将模拟 进房 → %d人加入 → 1人再次加入 → 1人离开" % len(profiles_to_play))
+
+
+def setup_presence(engine, osc, config=None, matcher=None, console=False, run_script=True):
+    """为状态切换引擎准备演示数据源与时间线（不启动真实 OSCQuery，不改写用户 config.json）。"""
+    from presence_osc import PARAM_AFK, PARAM_MUTE, PARAM_VOICE
+
+    fake_api = matcher.api if (matcher is not None and isinstance(matcher.api, FakeAPI)) else FakeAPI()
+    engine.demo_mode = True
+    engine._demo_auto_switch = True
+    engine._demo_min_switch_interval = 1.0
+    engine._vrc_running_fn = lambda: True
+    engine.vrc_running = True
+    engine.set_api(fake_api)
+
+    # 注入初始 OSC 参数值
+    osc.handle_osc_message(PARAM_MUTE, False)
+    osc.handle_osc_message(PARAM_AFK, False)
+    osc.handle_osc_message(PARAM_VOICE, 0.01)
+    engine.step()
+
+    if not run_script:
+        return fake_api
+
+    def presence_script():
+        # 1. 等待雷达脚本放人进房并完成首轮匹配 (~4s)
+        time.sleep(4.0)
+        if engine._stop.is_set():
+            return
+        # 模拟用户开口聊天 6.5 秒 -> 触发「聊天中」切换为 ask me
+        osc.speech.seed_demo_state(recent_duration=6.5, idle_seconds=0.2)
+        osc.handle_osc_message(PARAM_VOICE, 0.36)
+        engine.step()
+
+        time.sleep(2.5)
+        if engine._stop.is_set():
+            return
+        osc.handle_osc_message(PARAM_VOICE, 0.0)
+        engine.step()
+
+        # 2. 再等待 3 秒后模拟 11 分钟没开口 -> 回退 join me 并触发「长时间未开口」提醒
+        time.sleep(3.0)
+        if engine._stop.is_set():
+            return
+        osc.speech.seed_demo_state(recent_duration=0.0, idle_seconds=660.0)
+        with engine._lock:
+            engine.hold_until = 0.0
+        engine.step()
+
+    threading.Thread(target=presence_script, daemon=True, name="DemoPresenceScript").start()
+    if console:
+        print("演示模式（状态切换）：将模拟 初始闲着 → 说话切换为 ask me → 11分钟沉默回退 join me 并触发提醒")
+    return fake_api

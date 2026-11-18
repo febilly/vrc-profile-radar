@@ -37,15 +37,18 @@ def short_text(text, limit):
 
 
 class Overlay:
-    def __init__(self, root, config, matcher, open_main, on_quit):
+    def __init__(self, root, config, matcher, open_main, on_quit, presence_engine=None):
         self.root = root
         self.config = config
         self.matcher = matcher
         self.open_main = open_main
         self.on_quit = on_quit
+        self.presence_engine = presence_engine
 
         self.events = queue.Queue()
         matcher.sinks.append(self.events.put)
+        if presence_engine is not None and hasattr(presence_engine, "sinks"):
+            presence_engine.sinks.append(self.events.put)
         self.ui_queue = queue.Queue()
 
         self.matches = []
@@ -56,6 +59,17 @@ class Overlay:
         self.collapsed = False
         self._drag = None
         self.avatar_px = theme.px(AVATAR_BASE)
+
+        # 状态切换底部栏运行态
+        self._presence_state = presence_engine.get_state() if presence_engine is not None else None
+        self._presence_dot_color = (self._presence_state or {}).get("dot_color", "#888888")
+        self._showing_presence = None
+        self._showing_radar_body = None
+        self._reminder_until = 0.0
+        self._reminder_text = ""
+        self._reminder_flash_phase = 0
+        self._reminder_after_id = None
+        self._reminder_flash_id = None
 
         self.top = tk.Toplevel(root)
         title = "VRC 社交助手（悬浮窗）"
@@ -70,12 +84,21 @@ class Overlay:
 
         self._build_header()
         self.body = tk.Frame(self.top, bg=BG)
-        self.body.pack(fill="both", expand=True, padx=1, pady=(0, 1))
         self.content_frame = None
         self._rendered_matches_sig = None
         self._header_refresh_pending = False
         self._full_refresh_pending = False
+
+        self._build_presence_bar()
+        self.collapsed_line = tk.Frame(
+            self.top, bg=self._presence_dot_color, height=theme.px(4), cursor="hand2"
+        )
+        self.collapsed_line.bind("<Button-3>", self._popup_menu)
+        self.collapsed_line.bind("<Double-Button-1>", lambda e: self.toggle_collapse())
+
         self._rebuild_rows()
+        self._refresh_presence_bar(refit=False)
+        self._update_layout_visibility(refit=True)
 
         self.set_alpha(self._alpha)
         self._bind_drag()
@@ -83,6 +106,17 @@ class Overlay:
         self._win32_set_appwindow()
         self.top.after(10, self._win32_set_appwindow)
         self.top.after(150, self._poll)
+
+    def _open_main_tab(self, tab=None):
+        if not self.open_main:
+            return
+        if tab:
+            try:
+                self.open_main(tab)
+                return
+            except TypeError:
+                pass
+        self.open_main()
 
     # ---------- 透明度与任务栏窗口 ----------
 
@@ -159,7 +193,7 @@ class Overlay:
         gear = tk.Label(self.header, text="⚙", bg=BG_CARD, fg=FG_DIM, font=("Segoe UI Symbol", 10),
                         cursor="hand2", width=2)
         gear.pack(side="right")
-        gear.bind("<Button-1>", lambda e: self.open_main())
+        gear.bind("<Button-1>", lambda e: self._open_main_tab())
 
         self._dot_size = theme.px(8)
         self.dot = tk.Canvas(self.header, width=self._dot_size, height=self._dot_size,
@@ -175,6 +209,32 @@ class Overlay:
         self.sub_label.pack(side="left", padx=(6, 0))
 
         for w in (self.header, self.dot, self.title_label, self.sub_label):
+            w.bind("<Button-3>", self._popup_menu)
+
+    def _build_presence_bar(self):
+        self.presence_bar = tk.Frame(self.top, bg=BG_CARD, cursor="hand2")
+        self._presence_sep = tk.Frame(self.presence_bar, bg=BORDER, height=1)
+        self._presence_sep.pack(fill="x")
+
+        self._presence_row = tk.Frame(self.presence_bar, bg=BG_CARD, padx=8, pady=4)
+        self._presence_row.pack(fill="x")
+
+        self._p_dot_size = theme.px(8)
+        self.presence_dot = tk.Canvas(
+            self._presence_row, width=self._p_dot_size, height=self._p_dot_size,
+            bg=BG_CARD, highlightthickness=0,
+        )
+        self.presence_dot.pack(side="left", padx=(0, 6))
+        self._draw_presence_dot("#888888")
+
+        self.presence_label = tk.Label(
+            self._presence_row, text="状态切换：初始化中…", bg=BG_CARD, fg=FG_DIM,
+            font=SMALL_FONT, anchor="w",
+        )
+        self.presence_label.pack(side="left", fill="x", expand=True)
+
+        for w in (self.presence_bar, self._presence_row, self.presence_dot, self.presence_label):
+            w.bind("<Button-1>", lambda e: self._open_main_tab("presence"))
             w.bind("<Button-3>", self._popup_menu)
 
     def _matches_signature(self, matches):
@@ -403,11 +463,35 @@ class Overlay:
 
     def toggle_collapse(self):
         self.collapsed = not self.collapsed
+        self._update_layout_visibility(refit=True)
+
+    def _should_show_presence_bar(self):
+        if self.presence_engine is None:
+            return False
+        st = self._presence_state or self.presence_engine.get_state()
+        return bool(st.get("auto_switch_enabled") or st.get("reminder_enabled"))
+
+    def _update_layout_visibility(self, refit=True):
+        radar_on = bool(self.config.get("radar", "enabled", default=True))
+        pres_on = self._should_show_presence_bar()
+
+        self.body.pack_forget()
+        self.presence_bar.pack_forget()
+        self.collapsed_line.pack_forget()
+
         if self.collapsed:
-            self.body.pack_forget()
+            self.collapsed_line.config(bg=self._presence_dot_color)
+            self.collapsed_line.pack(fill="x", padx=1, pady=(0, 1))
         else:
-            self.body.pack(fill="both", expand=True, padx=1, pady=(0, 1))
-        self._refit()
+            if radar_on:
+                self.body.pack(fill="both", expand=True, padx=1, pady=(0, 1))
+            if pres_on:
+                self.presence_bar.pack(fill="x", padx=1, pady=(0, 1))
+
+        self._showing_radar_body = radar_on and not self.collapsed
+        self._showing_presence = pres_on and not self.collapsed
+        if refit:
+            self._refit()
 
     # ---------- 菜单 ----------
 
@@ -415,9 +499,15 @@ class Overlay:
         menu = tk.Menu(self.top, tearoff=0, bg="#0f1011", fg=FG,
                        activebackground=BG_HOVER, activeforeground=FG,
                        font=SMALL_FONT, bd=0)
-        menu.add_command(label="打开主面板", command=self.open_main)
+        menu.add_command(label="打开主面板", command=lambda: self._open_main_tab())
         menu.add_command(label="折叠" if not self.collapsed else "展开",
                          command=self.toggle_collapse)
+        if self.presence_engine is not None:
+            menu.add_separator()
+            menu.add_command(label="暂停自动切换 30 分钟",
+                             command=lambda: self.presence_engine.pause_for(1800))
+            menu.add_command(label="恢复自动切换",
+                             command=self.presence_engine.resume_auto_switch)
         menu.add_separator()
         topmost = tk.BooleanVar(value=bool(self.config.get("ui", "always_on_top", default=True)))
         menu.add_checkbutton(label="窗口置顶", variable=topmost,
@@ -462,13 +552,22 @@ class Overlay:
             pass
 
     def _poll(self):
+        try:
+            if not self.top.winfo_exists():
+                return
+        except tk.TclError:
+            return
         self._drain_ui()
         try:
             for _ in range(50):
                 self._handle(self.events.get_nowait())
         except queue.Empty:
             pass
-        self.top.after(150, self._poll)
+        try:
+            if self.top.winfo_exists():
+                self._poll_after_id = self.top.after(150, self._poll)
+        except tk.TclError:
+            pass
 
     def _handle(self, event):
         etype = event.get("type")
@@ -500,6 +599,103 @@ class Overlay:
                 self._schedule_header_refresh()
         elif etype == "avatar":
             self._apply_avatar(event.get("user_id"), event.get("data"))
+        elif etype == "presence_state":
+            self._presence_state = event
+            self._refresh_presence_bar(refit=True)
+        elif etype == "presence_reminder":
+            self.trigger_reminder_highlight(event.get("text") or event.get("rule_name") or "提醒")
+
+    def trigger_reminder_highlight(self, text, duration_ms=30000):
+        self._reminder_text = str(text or "提醒")
+        self._reminder_until = time.monotonic() + max(0.5, duration_ms / 1000.0)
+        self._reminder_flash_phase = 8
+        for attr in ("_reminder_after_id", "_reminder_flash_id"):
+            aid = getattr(self, attr, None)
+            if aid:
+                try:
+                    self.top.after_cancel(aid)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+        self._refresh_presence_bar(refit=True)
+        self._reminder_flash_id = self.top.after(350, self._step_reminder_flash)
+        self._reminder_after_id = self.top.after(int(duration_ms), self._clear_reminder_highlight)
+
+    def _step_reminder_flash(self):
+        self._reminder_flash_id = None
+        try:
+            if not self.top.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        if self._reminder_flash_phase > 0 and time.monotonic() < self._reminder_until:
+            self._reminder_flash_phase -= 1
+            self._refresh_presence_bar(refit=False)
+            self._reminder_flash_id = self.top.after(350, self._step_reminder_flash)
+
+    def _clear_reminder_highlight(self):
+        self._reminder_after_id = None
+        try:
+            if not self.top.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        self._reminder_until = 0.0
+        self._reminder_text = ""
+        self._reminder_flash_phase = 0
+        self._refresh_presence_bar(refit=True)
+
+    def _refresh_presence_bar(self, refit=True):
+        if self.presence_engine is None:
+            return
+        st = self._presence_state or self.presence_engine.get_state()
+        dot_color = st.get("dot_color") or "#888888"
+        self._presence_dot_color = dot_color
+        self.collapsed_line.config(bg=dot_color)
+
+        is_alert = bool(self._reminder_text and time.monotonic() < self._reminder_until)
+        if is_alert:
+            flash_alt = (self._reminder_flash_phase % 2 == 1)
+            row_bg = "#5f430b" if flash_alt else "#453008"
+            sep_bg = WARN
+            fg_col = "#ffe6a3" if flash_alt else "#ffd27d"
+            bar_dot = WARN
+            text = "🔔 " + short_text(self._reminder_text, 44)
+        else:
+            row_bg = BG_CARD
+            sep_bg = BORDER
+            bar_dot = dot_color
+            auto_on = bool(st.get("auto_switch_enabled"))
+            base = st.get("effective_overlay_text") or st.get("active_rule_name") or "状态切换"
+            text = base if auto_on else ("%s（未启用自动切换）" % base)
+            if st.get("manual_override_paused"):
+                text += " · ⏸ 已暂停(手动改状态)"
+                fg_col = WARN
+            elif st.get("timed_pause_remaining", 0) > 0:
+                text += " · ⏸ 已暂停"
+                fg_col = WARN
+            elif st.get("vrc_running") and not (st.get("osc") or {}).get("osc_online"):
+                text += " · ⚠ 收不到 VRChat 的 OSC"
+                fg_col = WARN
+            elif auto_on and st.get("cookie_valid") is False:
+                err = st.get("api_error") or ""
+                text += " · ⚠ 未配置 Cookie" if ("未配置" in err or not err) else " · ⚠ Cookie 已失效"
+                fg_col = ERR
+            else:
+                fg_col = FG if auto_on else FG_DIM
+
+        self.presence_bar.config(bg=row_bg)
+        self._presence_sep.config(bg=sep_bg)
+        self._presence_row.config(bg=row_bg)
+        self.presence_dot.config(bg=row_bg)
+        self.presence_label.config(bg=row_bg, fg=fg_col, text=text)
+        self._draw_presence_dot(bar_dot)
+
+        want_pres = self._should_show_presence_bar()
+        if not self.collapsed and want_pres != self._showing_presence:
+            self._update_layout_visibility(refit=refit)
+        elif refit:
+            self._refit()
 
     def _schedule_header_refresh(self):
         if getattr(self, "_header_refresh_pending", False) or getattr(self, "_full_refresh_pending", False):
@@ -538,6 +734,11 @@ class Overlay:
         d = self._dot_size - 1
         self.dot.create_oval(0, 0, d, d, fill=color, outline="")
 
+    def _draw_presence_dot(self, color):
+        self.presence_dot.delete("all")
+        d = self._p_dot_size - 1
+        self.presence_dot.create_oval(0, 0, d, d, fill=color, outline="")
+
     def _apply_avatar(self, uid, data):
         if not uid or not data or not HAS_PIL:
             return
@@ -556,6 +757,10 @@ class Overlay:
         self.top.attributes("-topmost", bool(self.config.get("ui", "always_on_top", default=True)))
         self.set_alpha(float(self.config.get("ui", "alpha", default=0.9) or 0.9))
         self._rebuild_rows(force=True)
+        if self.presence_engine is not None:
+            self._presence_state = self.presence_engine.get_state()
+            self._refresh_presence_bar(refit=False)
+        self._update_layout_visibility(refit=True)
 
     # ---------- 详情弹窗 ----------
 

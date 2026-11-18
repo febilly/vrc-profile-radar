@@ -15,6 +15,8 @@ import time
 import config as config_mod
 from cache_store import CacheStore
 from matcher import Matcher
+from presence_engine import PresenceEngine
+from presence_osc import PresenceOSC
 from vrchat_api import VRChatAPI
 from vrchat_log import LogTailer
 
@@ -27,8 +29,9 @@ def build_api(cfg):
     )
 
 
-def run_console(matcher):
+def run_console(matcher, presence_engine=None, osc=None):
     last = {}
+    last_pres = {"key": None}
 
     def sink(event):
         etype = event.get("type")
@@ -42,7 +45,7 @@ def run_console(matcher):
                 key = tuple((r["id"], r.get("reason", "")) for r in match.get("rules", []))
                 current[match["user_id"]] = (match.get("name", ""), key)
             for uid, (name, _key) in current.items():
-                if last.get(uid) != (name, key):
+                if last.get(uid) != (name, _key):
                     rules = "、".join(
                         "%s(%s)" % (r["name"], r.get("reason", ""))
                         for m in event.get("matches", []) if m["user_id"] == uid
@@ -54,18 +57,37 @@ def run_console(matcher):
                     print("[离开] %s" % name)
             last.clear()
             last.update(current)
+        elif etype == "presence_state":
+            p_key = (event.get("active_rule_id"), event.get("effective_status"), event.get("effective_overlay_text"))
+            if p_key != last_pres["key"]:
+                last_pres["key"] = p_key
+                print("[状态切换] %s → %s | %s" % (
+                    event.get("active_rule_name") or "-",
+                    event.get("effective_status_label") or "-",
+                    event.get("effective_overlay_text") or "",
+                ))
+        elif etype == "presence_reminder":
+            print("[提醒] %s" % (event.get("text") or event.get("rule_name") or ""))
 
     matcher.sinks.append(sink)
+    if presence_engine is not None:
+        presence_engine.sinks.append(sink)
+        presence_engine.start()
+    matcher.start()
     print("控制台模式运行中，Ctrl+C 退出。")
     try:
         while True:
             time.sleep(0.5)
     except KeyboardInterrupt:
         matcher.stop()
+        if presence_engine is not None:
+            presence_engine.stop()
+        if osc is not None:
+            osc.stop()
         print("已退出。")
 
 
-def run_gui(cfg, cache, matcher, demo):
+def run_gui(cfg, cache, matcher, demo, presence_engine=None, osc=None):
     import tkinter as tk
     import theme
     from overlay import Overlay
@@ -79,21 +101,48 @@ def run_gui(cfg, cache, matcher, demo):
     theme.apply_dark_style(root)
 
     def rebuild_api():
-        matcher.set_api(build_api(cfg))
+        if demo:
+            return
+        new_api = build_api(cfg)
+        matcher.set_api(new_api)
+        if presence_engine is not None:
+            presence_engine.set_api(new_api)
 
     def quit_app():
         root.destroy()               # 悬浮窗/主面板都是它的子窗口，一并关闭
 
-    overlay = Overlay(root, cfg, matcher, open_main=lambda: window.show(),
-                      on_quit=quit_app)
-    window = MainWindow(root, cfg, matcher, apply_hooks=[
+    overlay = Overlay(
+        root, cfg, matcher,
+        open_main=lambda tab=None: window.show(tab=tab),
+        on_quit=quit_app,
+        presence_engine=presence_engine,
+    )
+    hooks = [
         rebuild_api,
         matcher.reload_settings,
-        overlay.apply_settings,
-    ], overlay=overlay, on_quit=quit_app)
+    ]
+    if presence_engine is not None:
+        hooks.append(presence_engine.reload_settings)
+    hooks.append(overlay.apply_settings)
+
+    window = MainWindow(
+        root, cfg, matcher,
+        apply_hooks=hooks,
+        overlay=overlay,
+        on_quit=quit_app,
+        presence_engine=presence_engine,
+    )
     matcher.start()
-    root.mainloop()
-    matcher.stop()
+    if presence_engine is not None:
+        presence_engine.start()
+    try:
+        root.mainloop()
+    finally:
+        matcher.stop()
+        if presence_engine is not None:
+            presence_engine.stop()
+        if osc is not None:
+            osc.stop()
 
 
 def main():
@@ -134,31 +183,37 @@ def main():
         cache.clear_profiles()
         print("资料缓存已清空")
 
-    matcher = Matcher(cfg, cache, api=build_api(cfg))
+    api = build_api(cfg)
+    matcher = Matcher(cfg, cache, api=api)
+    voice_th = cfg.get("presence", "voice_threshold", default=0.05) or 0.05
+    osc = PresenceOSC(voice_threshold=voice_th)
+    presence_engine = PresenceEngine(cfg, osc, matcher=matcher, api=api, demo_mode=args.demo)
 
     if args.demo:
         import demo
         demo.setup(matcher, cfg, console=args.console, include_plugin_demo=True)
+        demo.setup_presence(presence_engine, osc, config=cfg, matcher=matcher, console=args.console)
     else:
         # log_dir 留空 = 自动搜索新版/旧版两个日志位置
         log_dir = args.log_dir or cfg.get("log_dir", default="") or None
         tailer = LogTailer(matcher.handle_log_event, log_dir=log_dir)
         tailer.start()
+        osc.start()
         if not args.console:
             print("监控日志位置: 自动（新版 VRChat 根目录 + 旧版 Output Log 子目录）")
 
     if args.console:
-        run_console(matcher)
+        run_console(matcher, presence_engine=presence_engine, osc=osc)
         return
 
     try:
         import tkinter  # noqa: F401
     except ImportError:
         print("未安装 tkinter，退回控制台模式。")
-        run_console(matcher)
+        run_console(matcher, presence_engine=presence_engine, osc=osc)
         return
 
-    run_gui(cfg, cache, matcher, demo=args.demo)
+    run_gui(cfg, cache, matcher, demo=args.demo, presence_engine=presence_engine, osc=osc)
 
 
 if __name__ == "__main__":

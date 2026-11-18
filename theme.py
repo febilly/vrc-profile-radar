@@ -189,7 +189,10 @@ def apply_dark_style(root):
     style.configure("TEntry", fieldbackground=BG_INPUT, foreground=FG,
                     insertcolor=FG, bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER,
                     padding=px(3))
-    style.map("TEntry", bordercolor=[("focus", ACCENT)], lightcolor=[("focus", ACCENT)])
+    style.map("TEntry",
+              fieldbackground=[("readonly", BG_ALT), ("disabled", BG_ALT)],
+              foreground=[("readonly", FG), ("disabled", FG_DIM)],
+              bordercolor=[("focus", ACCENT)], lightcolor=[("focus", ACCENT)])
     style.configure("TText", background=BG_INPUT, foreground=FG)
 
     # 下拉选择框（深色背景、暗色输入底色、只读状态与弹出列表完全适配）

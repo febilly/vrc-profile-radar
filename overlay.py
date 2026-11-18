@@ -660,7 +660,7 @@ class Overlay:
             sep_bg = WARN
             fg_col = "#ffe6a3" if flash_alt else "#ffd27d"
             bar_dot = WARN
-            text = "🔔 " + short_text(self._reminder_text, 44)
+            text = "🔔 " + short_text(self._reminder_text, 64)
         else:
             row_bg = BG_CARD
             sep_bg = BORDER

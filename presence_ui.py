@@ -774,6 +774,9 @@ class PresenceTab(ttk.Frame):
             cond_editor.set_conditions(rule.get("conditions") or [])
             form.rowconfigure(3, weight=1)
             self._status_cond_editor = cond_editor
+            rule_eval = self.engine.get_state().get("rule_eval") or {}
+            if rid in rule_eval:
+                cond_editor.update_live_eval(rule_eval[rid].get("conds"))
 
         def writeback():
             rules = self._status_rules()
@@ -988,6 +991,9 @@ class PresenceTab(ttk.Frame):
         cond_editor.set_conditions(rule.get("conditions") or [])
         form.rowconfigure(2, weight=1)
         self._reminder_cond_editor = cond_editor
+        rule_eval = self.engine.get_state().get("rule_eval") or {}
+        if rid in rule_eval:
+            cond_editor.update_live_eval(rule_eval[rid].get("conds"))
 
         def writeback():
             rules = self._reminder_rules()

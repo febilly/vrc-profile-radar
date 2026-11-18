@@ -1353,8 +1353,8 @@ class GeneralSettingsTab(_BaseSettingsTab):
     def _data_section(self, page, r):
         box = self._section(page, r, "数据目录与自动备份")
         ttk.Label(box, text="数据目录").grid(row=0, column=0, sticky="e", padx=(0, 8), pady=3)
-        dir_var = tk.StringVar(value=getattr(self.config, "data_dir", ""))
-        dir_entry = ttk.Entry(box, textvariable=dir_var, state="readonly")
+        self._data_dir_var = tk.StringVar(value=getattr(self.config, "data_dir", ""))
+        dir_entry = ttk.Entry(box, textvariable=self._data_dir_var, state="readonly")
         dir_entry.grid(row=0, column=1, sticky="we", pady=3)
 
         btn_row = ttk.Frame(box)

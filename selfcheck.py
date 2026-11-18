@@ -3,6 +3,7 @@
 """
 import os
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -1121,6 +1122,134 @@ def test_detail_mutuals_and_avatar():
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def test_presence_osc_and_api_status():
+    print("== OSC 说话追踪、OSCQuery 解析与 API 状态更新 ==")
+    from unittest.mock import patch, MagicMock
+    from presence_osc import (
+        SpeechTracker, PresenceOSC, extract_oscjson_value, is_vrchat_running,
+        PARAM_VOICE, PARAM_MUTE, PARAM_AFK,
+    )
+    from vrchat_api import VRChatAPI, VRChatAPIError, truncate_status_description
+
+    # 1. 说话追踪（假时钟）
+    fake_t = {"t": 100.0}
+    tracker = SpeechTracker(voice_threshold=0.05, time_fn=lambda: fake_t["t"])
+    check("初始未说话", not tracker.is_speaking)
+    fake_t["t"] = 160.0
+    check("未开口时距上次开口按启动时间计算", abs(tracker.seconds_since_last_speech() - 60.0) < 1e-6)
+    check("初始最近3分钟说话为0", abs(tracker.recent_speech_seconds(3) - 0.0) < 1e-6)
+
+    # Voice <= 阈值不算说话
+    tracker.update(voice=0.05, mute_self=False)
+    check("Voice 等于阈值不算说话", not tracker.is_speaking)
+
+    # 开始说话 [160, 170] -> 10 秒
+    tracker.update(voice=0.2, mute_self=False)
+    check("Voice > 阈值且未闭麦算正在说话", tracker.is_speaking)
+    check("说话期间距上次开口为0", tracker.seconds_since_last_speech() == 0.0)
+    fake_t["t"] = 164.0
+    check("说话进行中累计秒数实时增长", abs(tracker.recent_speech_seconds(3) - 4.0) < 1e-6)
+
+    # 闭麦立即结束说话
+    fake_t["t"] = 170.0
+    tracker.update(mute_self=True)
+    check("闭麦后停止说话（即使 Voice>阈值）", not tracker.is_speaking)
+    check("闭麦后累计说话 10 秒", abs(tracker.recent_speech_seconds(3) - 10.0) < 1e-6)
+
+    # 取消闭麦且 Voice 仍高于阈值 -> 恢复说话 [180, 185] -> 5 秒
+    fake_t["t"] = 180.0
+    check("停声10秒后 idle=10", abs(tracker.seconds_since_last_speech() - 10.0) < 1e-6)
+    tracker.update(mute_self=False)
+    check("取消闭麦且 Voice 仍高于阈值恢复说话", tracker.is_speaking)
+    fake_t["t"] = 185.0
+    tracker.update(voice=0.01)
+    check("Voice 跌回阈值以下停止说话", not tracker.is_speaking)
+    check("最近3分钟累计说话 15 秒", abs(tracker.recent_speech_seconds(3) - 15.0) < 1e-6)
+
+    # 滑窗淘汰：t = 355 时最近3分钟窗口为 [175, 355]，第一段 [160,170] 滑出，只剩 [180,185] = 5 秒
+    fake_t["t"] = 355.0
+    check("滑窗只统计最近3分钟内的说话", abs(tracker.recent_speech_seconds(3) - 5.0) < 1e-6)
+    check("距上次开口 170 秒", abs(tracker.seconds_since_last_speech() - 170.0) < 1e-6)
+
+    # 2. PresenceOSC 状态暴露（不启动真实 OSCQuery / zeroconf）
+    osc_t = {"t": 1000.0}
+    osc = PresenceOSC(voice_threshold=0.05, time_fn=lambda: osc_t["t"])
+    snap0 = osc.get_snapshot(vrc_running=True)
+    check("未收到消息时 last_message_age 为 None", snap0["last_message_age"] is None)
+    check("未收到消息且无服务时 osc_online 为 False", snap0["osc_online"] is False)
+
+    osc.handle_osc_message(PARAM_MUTE, False)
+    osc_t["t"] = 1005.0
+    osc.handle_osc_message(PARAM_VOICE, 0.3)
+    osc_t["t"] = 1012.0
+    osc.handle_osc_message(PARAM_AFK, True)
+    osc_t["t"] = 1020.0
+    snap1 = osc.get_snapshot(vrc_running=True)
+    check("OSC 收到消息后在线", snap1["osc_online"] is True)
+    check("暴露最后消息距今秒数", abs(snap1["last_message_age"] - 8.0) < 1e-6)
+    check("暴露 Voice 参数最后收到时间", abs(snap1["param_ages"]["Voice"] - 15.0) < 1e-6)
+    check("暴露 MuteSelf 参数最后收到时间", abs(snap1["param_ages"]["MuteSelf"] - 20.0) < 1e-6)
+    check("暴露 AFK 参数最后收到时间", abs(snap1["param_ages"]["AFK"] - 8.0) < 1e-6)
+    check("AFK 值正确记录", snap1["afk"] is True)
+    check("VRChat 未运行时 osc_online 为 False", osc.get_snapshot(vrc_running=False)["osc_online"] is False)
+
+    # 3. OSCQuery JSON 解析（叶子 VALUE[0] + 整棵树 CONTENTS 兜底）
+    check("叶子节点提取 VALUE[0]", extract_oscjson_value({"VALUE": [True]}, PARAM_MUTE) is True)
+    tree = {
+        "CONTENTS": {
+            "avatar": {
+                "CONTENTS": {
+                    "parameters": {
+                        "CONTENTS": {
+                            "AFK": {"VALUE": [False]},
+                            "Voice": {"VALUE": [0.42]},
+                        }
+                    }
+                }
+            }
+        }
+    }
+    check("整棵树逐级查找 AFK", extract_oscjson_value(tree, PARAM_AFK) is False)
+    check("整棵树逐级查找 Voice", extract_oscjson_value(tree, PARAM_VOICE) == 0.42)
+    check("缺失路径返回 None", extract_oscjson_value(tree, "/avatar/parameters/Missing") is None)
+
+    # 4. 进程检测（检查当前不存在的假进程与 python.exe）
+    check("假进程名返回 False", is_vrchat_running("__nonexistent_vrchat_test__.exe") is False)
+    if sys.platform == "win32":
+        check("Win32 进程检测能识别 python.exe", is_vrchat_running("python.exe") is True)
+
+    # 5. statusDescription 截断与 PUT /users/{userId}
+    long_desc = "12345678901234567890123456789012_EXTRA_TAIL"
+    truncated = truncate_status_description(long_desc)
+    check("statusDescription 截断到 32 字符", len(truncated) == 32 and truncated == long_desc[:32])
+    check("空 statusDescription 截断为空串", truncate_status_description(None) == "")
+
+    api = VRChatAPI("auth_tok", "tfa_tok", requests_per_second=100.0)
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = {"id": "usr_me", "status": "ask me", "statusDescription": long_desc[:32]}
+    with patch("requests.request", return_value=mock_resp) as mock_req:
+        res = api.update_status("usr_me", status="ask me", status_description=long_desc)
+        check("update_status 调用 requests.request", mock_req.called)
+        args_call, kwargs_call = mock_req.call_args
+        check("update_status 使用 PUT 方法", args_call[0] == "PUT")
+        check("update_status 请求路径正确", args_call[1].endswith("/users/usr_me"))
+        check("update_status 截断 statusDescription 到 32 字符",
+              kwargs_call.get("json") == {"status": "ask me", "statusDescription": long_desc[:32]})
+        check("update_status 返回解析后的 JSON", res and res.get("status") == "ask me")
+
+    # 401 处理
+    mock_401 = MagicMock()
+    mock_401.status_code = 401
+    with patch("requests.request", return_value=mock_401):
+        got_401 = False
+        try:
+            api.update_status("usr_me", status="join me", status_description="hi")
+        except VRChatAPIError as exc:
+            got_401 = exc.status == 401
+        check("update_status 正确抛出 401 异常", got_401)
+
+
 def run():
     print("开始自检（不联网、不依赖 VRChat）\n")
     test_log_parsing()
@@ -1133,6 +1262,7 @@ def run():
     test_config_backup()
     test_data_dir_properties()
     test_data_dir_migration()
+    test_presence_osc_and_api_status()
     test_overlay_logic()
     test_rules_import_export()
     test_dark_theme_styles()

@@ -1,7 +1,8 @@
 """VRChat API 客户端：用 auth / twoFactorAuth cookie 直接调用，带限流与重试。
 
 接口基址 https://api.vrchat.cloud/api/1
-  GET /auth/user            验证 cookie，返回自己的用户对象
+  GET /auth/user            验证 cookie，返回自己的用户对象（含 id、status、statusDescription 等）
+  PUT /users/{userId}       修改当前用户的 status 与 statusDescription
   GET /profile/{userId}     返回完整资料（bio、bioLinks、头像缩略图等；/users/{id} 已只给精简对象）
   GET /users?search=        按名字搜索玩家（返回精简对象：id、名字、tags、头像等）
   GET /auth/user/friends    好友列表（offset 分页）
@@ -20,6 +21,13 @@ import requests
 
 BASE_URL = "https://api.vrchat.cloud/api/1"
 DEFAULT_UA = "profile-check/1.0 (personal VRChat profile matcher; contact: local-user)"
+VALID_STATUSES = ("join me", "active", "ask me", "busy")
+STATUS_DESCRIPTION_MAX_LEN = 32
+
+
+def truncate_status_description(text, max_len=STATUS_DESCRIPTION_MAX_LEN):
+    """VRChat statusDescription 最长 32 个字符，超出截断。"""
+    return str(text or "")[:max_len]
 
 
 def _init_vt_mode():
@@ -159,25 +167,32 @@ class VRChatAPI:
             if sleep_time > 0:
                 time.sleep(sleep_time)
 
-    def _request(self, path):
+    def _request(self, path, method="GET", json_body=None):
+        method = (method or "GET").upper()
         url = BASE_URL + path
         last_error = None
         for attempt in range(3):
             self._throttle()
             t0 = time.perf_counter()
             try:
-                resp = requests.get(
-                    url,
-                    headers={**self._headers, "Cookie": self._cookie_header()},
-                    timeout=self.timeout,
-                )
+                headers = {**self._headers, "Cookie": self._cookie_header()}
+                if method == "GET":
+                    resp = requests.get(url, headers=headers, timeout=self.timeout)
+                else:
+                    resp = requests.request(
+                        method,
+                        url,
+                        headers=headers,
+                        json=json_body,
+                        timeout=self.timeout,
+                    )
                 duration_ms = (time.perf_counter() - t0) * 1000
             except requests.RequestException as exc:
                 duration_ms = (time.perf_counter() - t0) * 1000
                 last_error = VRChatAPIError("网络错误: %s" % exc)
                 retry_delay = 1.5 * (attempt + 1)
                 retry_info = f"，将在 {retry_delay:.1f}s 后重试 ({attempt + 1}/2)" if attempt < 2 else "，重试耗尽"
-                _log_api("GET", path, status_text="网络错误", duration_ms=duration_ms, attempt=attempt,
+                _log_api(method, path, status_text="网络错误", duration_ms=duration_ms, attempt=attempt,
                          detail=f"{exc}{retry_info}")
                 time.sleep(retry_delay)
                 continue
@@ -185,7 +200,7 @@ class VRChatAPI:
             if resp.status_code == 200:
                 try:
                     data = resp.json()
-                    _log_api("GET", path, status_code=200, duration_ms=duration_ms, attempt=attempt)
+                    _log_api(method, path, status_code=200, duration_ms=duration_ms, attempt=attempt)
                     with self._lock:
                         self._consecutive_successes += 1
                         # 连续成功 10 次且速率被降速过时，逐步恢复速率（每次 +0.2 req/s）
@@ -200,7 +215,7 @@ class VRChatAPI:
                     last_error = VRChatAPIError("返回的不是 JSON")
                     retry_delay = 1.5 * (attempt + 1)
                     retry_info = f"，将在 {retry_delay:.1f}s 后重试 ({attempt + 1}/2)" if attempt < 2 else "，重试耗尽"
-                    _log_api("GET", path, status_code=200, status_text="200 (非 JSON)", duration_ms=duration_ms,
+                    _log_api(method, path, status_code=200, status_text="200 (非 JSON)", duration_ms=duration_ms,
                              attempt=attempt, detail=f"响应无法解析为 JSON{retry_info}")
                     time.sleep(retry_delay)
                     continue
@@ -219,22 +234,22 @@ class VRChatAPI:
                     self._blocked_until = now + retry_after
                     self._last_token_time = self._blocked_until
                 retry_info = f"触发限流，退避 {retry_after:.1f}s 后重试 ({attempt + 1}/2)" if attempt < 2 else "触发限流 (429)，重试耗尽"
-                _log_api("GET", path, status_code=429, duration_ms=duration_ms, attempt=attempt, detail=retry_info)
+                _log_api(method, path, status_code=429, duration_ms=duration_ms, attempt=attempt, detail=retry_info)
                 time.sleep(retry_after)
                 last_error = VRChatAPIError("触发限流(429)", status=429)
                 continue
 
             if resp.status_code == 401:
-                _log_api("GET", path, status_code=401, duration_ms=duration_ms, attempt=attempt, detail="Cookie 无效或已过期")
+                _log_api(method, path, status_code=401, duration_ms=duration_ms, attempt=attempt, detail="Cookie 无效或已过期")
                 raise VRChatAPIError("Cookie 无效或已过期(401)", status=401)
 
             if resp.status_code == 404:
-                _log_api("GET", path, status_code=404, duration_ms=duration_ms, attempt=attempt, detail="用户不存在")
+                _log_api(method, path, status_code=404, duration_ms=duration_ms, attempt=attempt, detail="用户不存在")
                 raise VRChatAPIError("用户不存在(404)", status=404)
 
             retry_delay = 1.5 * (attempt + 1)
             retry_info = f"，将在 {retry_delay:.1f}s 后重试 ({attempt + 1}/2)" if attempt < 2 else "，重试耗尽"
-            _log_api("GET", path, status_code=resp.status_code, duration_ms=duration_ms, attempt=attempt,
+            _log_api(method, path, status_code=resp.status_code, duration_ms=duration_ms, attempt=attempt,
                      detail=f"HTTP 异常状态码{retry_info}")
             last_error = VRChatAPIError("HTTP %s" % resp.status_code, status=resp.status_code)
             time.sleep(retry_delay)
@@ -242,8 +257,27 @@ class VRChatAPI:
         raise last_error or VRChatAPIError("请求失败")
 
     def get_me(self):
-        """验证 cookie；成功返回自己的用户资料 dict。"""
+        """验证 cookie；成功返回自己的用户资料 dict（含 id、status、statusDescription）。"""
         return self._request("/auth/user")
+
+    def update_status(self, user_id, status=None, status_description=None):
+        """更新自己的 VRChat 在线状态与状态描述（statusDescription 最长 32 字符）。"""
+        if not user_id:
+            raise ValueError("user_id 不能为空")
+        payload = {}
+        if status is not None:
+            if status not in VALID_STATUSES:
+                raise ValueError("无效的 status: %r" % (status,))
+            payload["status"] = status
+        if status_description is not None:
+            payload["statusDescription"] = truncate_status_description(status_description)
+        if not payload:
+            return None
+        return self._request(
+            "/users/" + urllib.parse.quote(str(user_id), safe=""),
+            method="PUT",
+            json_body=payload,
+        )
 
     def get_user(self, user_id):
         """旧接口：返回精简用户对象（已不含 bio/bioLinks，保留用于身份/状态等字段）。"""

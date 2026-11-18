@@ -238,6 +238,7 @@ class RuleEditor(ttk.Frame):
         self.selected_id = None
         self._pending_wb = {}     # rule_id -> writeback 函数
         self._wb_after = None
+        self.bind("<Destroy>", self._on_destroy, add="+")
 
         bar = ttk.Frame(self)
         bar.pack(fill="x", pady=(0, 6))
@@ -272,6 +273,14 @@ class RuleEditor(ttk.Frame):
         self._reload_tree()
         if self.tree.get_children():
             self.tree.selection_set(self.tree.get_children()[0])
+
+    def _on_destroy(self, event=None):
+        if (event is None or event.widget is self) and self._wb_after:
+            try:
+                self.after_cancel(self._wb_after)
+            except Exception:
+                pass
+            self._wb_after = None
 
     # ---- 即时写回 ----
 
@@ -910,6 +919,8 @@ class StatusTab(ttk.Frame):
         super().__init__(parent, padding=6)
         self.matcher = matcher
         self._row_ids = {}    # user_id -> tree item id（保持选中不闪烁用不上，简单重建）
+        self._poll_after = None
+        self._destroyed = False
 
         self.summary = ttk.Label(self, text="尚未进入实例", style="Dim.TLabel")
         self.summary.pack(fill="x", pady=(0, 6))
@@ -932,14 +943,34 @@ class StatusTab(ttk.Frame):
         # Treeview 独占整行时滚动条要放同侧；改用 place 贴右缘
         scrollbar.place(relx=1.0, rely=0, anchor="ne", relheight=0.9)
 
-        self.after(1000, self._poll)
+        self.bind("<Destroy>", self._on_destroy, add="+")
+        self._poll_after = self.after(1000, self._poll)
+
+    def _on_destroy(self, event=None):
+        if event is None or event.widget is self:
+            self._destroyed = True
+            if self._poll_after:
+                try:
+                    self.after_cancel(self._poll_after)
+                except Exception:
+                    pass
+                self._poll_after = None
 
     def _poll(self):
+        self._poll_after = None
+        if self._destroyed:
+            return
         try:
+            if not self.winfo_exists():
+                return
             self._refresh()
         except Exception:
             pass
-        self.after(1000, self._poll)
+        try:
+            if not self._destroyed and self.winfo_exists():
+                self._poll_after = self.after(1000, self._poll)
+        except tk.TclError:
+            pass
 
     def _refresh(self):
         info = self.matcher.get_summary()
@@ -1065,6 +1096,7 @@ class _BaseSettingsTab(ttk.Frame):
         self.vars = {}
         self._apply_after = None
         self._loading = False
+        self.bind("<Destroy>", self._on_destroy, add="+")
 
         outer = ttk.Frame(self)
         outer.pack(fill="both", expand=True)
@@ -1126,6 +1158,14 @@ class _BaseSettingsTab(ttk.Frame):
 
     def _key_label(self, key):
         return self.KEY_LABELS.get(key, "/".join(key))
+
+    def _on_destroy(self, event=None):
+        if (event is None or event.widget is self) and self._apply_after:
+            try:
+                self.after_cancel(self._apply_after)
+            except Exception:
+                pass
+            self._apply_after = None
 
     def _schedule_apply(self):
         if self._apply_after:

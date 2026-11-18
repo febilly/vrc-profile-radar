@@ -599,6 +599,7 @@ def test_overlay_logic():
     root = tk.Tk()
     root.withdraw()
     tmpdir = tempfile.mkdtemp()
+    ov = None
     try:
         tmp_cfg = config_mod.Config(os.path.join(tmpdir, "c.json"))
         tmp_cache = CacheStore(os.path.join(tmpdir, "c.db"))
@@ -616,6 +617,17 @@ def test_overlay_logic():
             check("悬浮窗非TOOLWINDOW", not bool(ex_style & 0x00000080))
             check("悬浮窗支持任务栏最小化(WS_MINIMIZEBOX)", bool(style & 0x00020000))
     finally:
+        if ov is not None:
+            ov.destroy()
+        try:
+            for aid in root.tk.call("after", "info"):
+                try:
+                    root.after_cancel(aid)
+                except Exception:
+                    pass
+            root.update()
+        except Exception:
+            pass
         root.destroy()
         shutil.rmtree(tmpdir, ignore_errors=True)
 
@@ -734,6 +746,10 @@ def test_dark_theme_styles():
         check("Listbox 全局字色为浅色", str(lb.cget("fg")) == theme.FG)
         top.destroy()
     finally:
+        try:
+            root.update()
+        except Exception:
+            pass
         root.destroy()
 
 
@@ -744,6 +760,8 @@ def test_rule_change_overlay_refresh():
     root = tk.Tk()
     root.withdraw()
     tmpdir = tempfile.mkdtemp()
+    ov = None
+    matcher = None
     try:
         cfg = config_mod.Config(os.path.join(tmpdir, "cfg.json"))
         cache = CacheStore(os.path.join(tmpdir, "cache.db"))
@@ -814,9 +832,20 @@ def test_rule_change_overlay_refresh():
         diana = next((m for m in ov.matches if m.get("name") == "Diana"), None)
         color_applied = diana and any(r.get("color") == "#00ffcc" for r in diana.get("rules", []))
         check("修改规则颜色后：悬浮窗规则标签颜色同步更新", color_applied)
-
-        matcher.stop()
     finally:
+        if matcher is not None:
+            matcher.stop()
+        if ov is not None:
+            ov.destroy()
+        try:
+            for aid in root.tk.call("after", "info"):
+                try:
+                    root.after_cancel(aid)
+                except Exception:
+                    pass
+            root.update()
+        except Exception:
+            pass
         root.destroy()
         shutil.rmtree(tmpdir, ignore_errors=True)
 
@@ -1113,9 +1142,16 @@ def test_detail_mutuals_and_avatar():
             check("详情弹窗持有 _detail_photo 引用防 GC", getattr(win, "_detail_photo", None) is not None)
 
         win.destroy()
+        ov.destroy()
     finally:
         if root:
             try:
+                for aid in root.tk.call("after", "info"):
+                    try:
+                        root.after_cancel(aid)
+                    except Exception:
+                        pass
+                root.update()
                 root.destroy()
             except Exception:
                 pass
@@ -1874,9 +1910,11 @@ def test_mainwindow_tabs():
     tmpdir = tempfile.mkdtemp()
     root = tk.Tk()
     root.withdraw()
+    win = None
     try:
         theme.init_scaling(root)
         theme.apply_dark_style(root)
+        root.update()
         cfg = config_mod.Config(os.path.join(tmpdir, "cfg.json"))
         cache = CacheStore(os.path.join(tmpdir, "cache.db"))
         matcher = Matcher(cfg, cache, api=None)
@@ -1891,6 +1929,20 @@ def test_mainwindow_tabs():
         win.radar_settings_tab._on_radar_toggle()
         check("取消勾选启用雷达即时写入配置并更新 matcher", cfg.get("radar", "enabled") is False and matcher.radar_enabled is False)
     finally:
+        if win is not None:
+            try:
+                win.top.destroy()
+            except Exception:
+                pass
+        try:
+            for aid in root.tk.call("after", "info"):
+                try:
+                    root.after_cancel(aid)
+                except Exception:
+                    pass
+            root.update()
+        except Exception:
+            pass
         root.destroy()
         shutil.rmtree(tmpdir, ignore_errors=True)
 
@@ -1909,9 +1961,12 @@ def test_presence_ui_overlay_and_demo():
     tmpdir = tempfile.mkdtemp()
     root = tk.Tk()
     root.withdraw()
+    ov = None
+    win = None
     try:
         theme.init_scaling(root)
         theme.apply_dark_style(root)
+        root.update()
         cfg = config_mod.Config(os.path.join(tmpdir, "cfg.json"))
         cache = CacheStore(os.path.join(tmpdir, "cache.db"))
 
@@ -2010,7 +2065,8 @@ def test_presence_ui_overlay_and_demo():
               ov.body.winfo_manager() == ""
               and ov.presence_bar.winfo_manager() == ""
               and ov.collapsed_line.winfo_manager() == "pack"
-              and ov.collapsed_line.cget("bg") == ov._presence_dot_color)
+              and ov.collapsed_line.cget("bg") == ov._presence_dot_color
+              and int(ov.collapsed_line.cget("height")) >= max(4, theme.px(4)))
         ov.toggle_collapse()
         root.update()
         check("展开后恢复雷达主体与底部栏",
@@ -2045,6 +2101,22 @@ def test_presence_ui_overlay_and_demo():
         check("FakeAPI.update_status 正确更新并截断到 32 字符",
               res_st["status"] == "busy" and len(res_st["statusDescription"]) == 32 and f_api2.get_me()["status"] == "busy")
     finally:
+        if ov is not None:
+            ov.destroy()
+        if win is not None:
+            try:
+                win.top.destroy()
+            except Exception:
+                pass
+        try:
+            for aid in root.tk.call("after", "info"):
+                try:
+                    root.after_cancel(aid)
+                except Exception:
+                    pass
+            root.update()
+        except Exception:
+            pass
         root.destroy()
         shutil.rmtree(tmpdir, ignore_errors=True)
 

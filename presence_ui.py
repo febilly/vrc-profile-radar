@@ -421,6 +421,8 @@ class PresenceTab(ttk.Frame):
         self._loading_globals = False
         self._pending_wb = {}
         self._wb_after = None
+        self._poll_after = None
+        self._destroyed = False
         self._selected_status_id = None
         self._selected_reminder_id = None
         self._last_active_rule_id = None
@@ -435,7 +437,8 @@ class PresenceTab(ttk.Frame):
 
         self._build_live_panel()
         self._build_sub_tabs()
-        self.after(200, self._poll)
+        self.bind("<Destroy>", self._on_destroy, add="+")
+        self._poll_after = self.after(200, self._poll)
 
     # =====================================================================
     # 顶部常驻实时状态面板与总开关
@@ -1198,13 +1201,36 @@ class PresenceTab(ttk.Frame):
         if self._reminder_cond_editor is not None:
             self._reminder_cond_editor.refresh_radar_choices()
 
+    def _on_destroy(self, event=None):
+        if event is None or event.widget is self:
+            self._cancel_afters()
+
+    def _cancel_afters(self):
+        self._destroyed = True
+        for attr in ("_poll_after", "_wb_after"):
+            aid = getattr(self, attr, None)
+            if aid:
+                try:
+                    self.after_cancel(aid)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+
     def _poll(self):
+        self._poll_after = None
+        if self._destroyed:
+            return
         try:
+            if not self.winfo_exists():
+                return
             self.refresh_live()
         except Exception:
             pass
-        if self.winfo_exists():
-            self.after(500, self._poll)
+        try:
+            if not self._destroyed and self.winfo_exists():
+                self._poll_after = self.after(500, self._poll)
+        except tk.TclError:
+            pass
 
     def refresh_live(self):
         st = self.engine.get_state()

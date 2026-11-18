@@ -70,6 +70,12 @@ class Overlay:
         self._reminder_flash_phase = 0
         self._reminder_after_id = None
         self._reminder_flash_id = None
+        self._poll_after_id = None
+        self._appwindow_after_id = None
+        self._header_refresh_after_id = None
+        self._full_refresh_after_id = None
+        self._drain_idle_id = None
+        self._destroyed = False
 
         self.top = tk.Toplevel(root)
         title = "VRC 社交助手（悬浮窗）"
@@ -81,6 +87,7 @@ class Overlay:
         self._alpha = float(config.get("ui", "alpha", default=0.9) or 0.9)
         self.top.configure(bg=BG, highlightthickness=1,
                            highlightbackground=BORDER, highlightcolor=BORDER)
+        self.top.bind("<Destroy>", self._on_top_destroy, add="+")
 
         self._build_header()
         self.body = tk.Frame(self.top, bg=BG)
@@ -91,8 +98,9 @@ class Overlay:
 
         self._build_presence_bar()
         self.collapsed_line = tk.Frame(
-            self.top, bg=self._presence_dot_color, height=theme.px(4), cursor="hand2"
+            self.top, bg=self._presence_dot_color, height=max(6, theme.px(6)), cursor="hand2"
         )
+        self.collapsed_line.pack_propagate(False)
         self.collapsed_line.bind("<Button-3>", self._popup_menu)
         self.collapsed_line.bind("<Double-Button-1>", lambda e: self.toggle_collapse())
 
@@ -104,8 +112,8 @@ class Overlay:
         self._bind_drag()
         self._restore_position()
         self._win32_set_appwindow()
-        self.top.after(10, self._win32_set_appwindow)
-        self.top.after(150, self._poll)
+        self._appwindow_after_id = self.top.after(10, self._win32_set_appwindow)
+        self._poll_after_id = self.top.after(150, self._poll)
 
     def _open_main_tab(self, tab=None):
         if not self.open_main:
@@ -152,7 +160,8 @@ class Overlay:
 
     def _win32_set_appwindow(self):
         """让无边框悬浮窗在 Windows 任务栏中作为一个独立应用窗口可见，支持任务栏点击最小化与恢复。"""
-        if not hasattr(ctypes, "windll"):
+        self._appwindow_after_id = None
+        if self._destroyed or not hasattr(ctypes, "windll"):
             return
         try:
             user32 = ctypes.windll.user32
@@ -530,17 +539,54 @@ class Overlay:
         self.set_alpha(value)
         self.config.set(value, "ui", "alpha")
 
-    # ---------- 事件与线程安全调度 ----------
+    # ---------- 事件与线程安全调度与销毁清理 ----------
+
+    def _on_top_destroy(self, event=None):
+        if event is None or event.widget is self.top:
+            self._cancel_all_afters()
+
+    def _cancel_all_afters(self):
+        self._destroyed = True
+        for attr in (
+            "_poll_after_id",
+            "_appwindow_after_id",
+            "_header_refresh_after_id",
+            "_full_refresh_after_id",
+            "_reminder_after_id",
+            "_reminder_flash_id",
+            "_drain_idle_id",
+        ):
+            aid = getattr(self, attr, None)
+            if aid:
+                try:
+                    self.top.after_cancel(aid)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+
+    def destroy(self):
+        self._cancel_all_afters()
+        try:
+            if self.top.winfo_exists():
+                self.top.destroy()
+        except Exception:
+            pass
 
     def dispatch_ui(self, callback):
         """线程安全地向 Tkinter 主线程派发 UI 更新任务。"""
+        if self._destroyed:
+            return
         self.ui_queue.put(callback)
         try:
-            self.top.after_idle(self._drain_ui)
+            if not self._destroyed and self._drain_idle_id is None:
+                self._drain_idle_id = self.top.after_idle(self._drain_ui)
         except Exception:
             pass
 
     def _drain_ui(self):
+        self._drain_idle_id = None
+        if self._destroyed:
+            return
         try:
             for _ in range(50):
                 cb = self.ui_queue.get_nowait()
@@ -552,6 +598,9 @@ class Overlay:
             pass
 
     def _poll(self):
+        self._poll_after_id = None
+        if self._destroyed:
+            return
         try:
             if not self.top.winfo_exists():
                 return
@@ -564,12 +613,14 @@ class Overlay:
         except queue.Empty:
             pass
         try:
-            if self.top.winfo_exists():
+            if not self._destroyed and self.top.winfo_exists():
                 self._poll_after_id = self.top.after(150, self._poll)
         except tk.TclError:
             pass
 
     def _handle(self, event):
+        if self._destroyed:
+            return
         etype = event.get("type")
         if etype == "status":
             changed = False
@@ -606,6 +657,8 @@ class Overlay:
             self.trigger_reminder_highlight(event.get("text") or event.get("rule_name") or "提醒")
 
     def trigger_reminder_highlight(self, text, duration_ms=30000):
+        if self._destroyed:
+            return
         self._reminder_text = str(text or "提醒")
         self._reminder_until = time.monotonic() + max(0.5, duration_ms / 1000.0)
         self._reminder_flash_phase = 8
@@ -618,11 +671,14 @@ class Overlay:
                     pass
                 setattr(self, attr, None)
         self._refresh_presence_bar(refit=True)
-        self._reminder_flash_id = self.top.after(350, self._step_reminder_flash)
-        self._reminder_after_id = self.top.after(int(duration_ms), self._clear_reminder_highlight)
+        if not self._destroyed:
+            self._reminder_flash_id = self.top.after(350, self._step_reminder_flash)
+            self._reminder_after_id = self.top.after(int(duration_ms), self._clear_reminder_highlight)
 
     def _step_reminder_flash(self):
         self._reminder_flash_id = None
+        if self._destroyed:
+            return
         try:
             if not self.top.winfo_exists():
                 return
@@ -631,10 +687,13 @@ class Overlay:
         if self._reminder_flash_phase > 0 and time.monotonic() < self._reminder_until:
             self._reminder_flash_phase -= 1
             self._refresh_presence_bar(refit=False)
-            self._reminder_flash_id = self.top.after(350, self._step_reminder_flash)
+            if not self._destroyed:
+                self._reminder_flash_id = self.top.after(350, self._step_reminder_flash)
 
     def _clear_reminder_highlight(self):
         self._reminder_after_id = None
+        if self._destroyed:
+            return
         try:
             if not self.top.winfo_exists():
                 return
@@ -701,23 +760,29 @@ class Overlay:
             self._refit()
 
     def _schedule_header_refresh(self):
-        if getattr(self, "_header_refresh_pending", False) or getattr(self, "_full_refresh_pending", False):
+        if self._destroyed or getattr(self, "_header_refresh_pending", False) or getattr(self, "_full_refresh_pending", False):
             return
         self._header_refresh_pending = True
-        self.top.after(50, self._do_header_refresh)
+        self._header_refresh_after_id = self.top.after(50, self._do_header_refresh)
 
     def _do_header_refresh(self):
+        self._header_refresh_after_id = None
         self._header_refresh_pending = False
+        if self._destroyed:
+            return
         self._refresh_header()
 
     def _schedule_full_refresh(self):
-        if getattr(self, "_full_refresh_pending", False):
+        if self._destroyed or getattr(self, "_full_refresh_pending", False):
             return
         self._full_refresh_pending = True
-        self.top.after(50, self._do_full_refresh)
+        self._full_refresh_after_id = self.top.after(50, self._do_full_refresh)
 
     def _do_full_refresh(self):
+        self._full_refresh_after_id = None
         self._full_refresh_pending = False
+        if self._destroyed:
+            return
         self._refresh_header()
         self._rebuild_rows()
 

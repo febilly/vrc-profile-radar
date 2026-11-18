@@ -1750,6 +1750,72 @@ def test_presence_rules_and_engine():
               f_api_get.me_calls <= 2 and len(g_engine.get_history()) == 1,
               "me=%d hist=%d" % (f_api_get.me_calls, len(g_engine.get_history())))
 
+        # 5d. PUT 响应规范化优先写入 last_set_status，缺字段时退回发送值
+        norm_clock = {"t": 5000.0, "wall": 1700002000.0}
+
+        class NormalizingAPI:
+            configured = True
+            def __init__(self, omit_fields=False):
+                self.status = "busy"
+                self.desc = "初始"
+                self.omit_fields = omit_fields
+                self.put_calls = 0
+
+            def get_me(self):
+                return {"id": "usr_me", "status": self.status, "statusDescription": self.desc}
+
+            def update_status(self, user_id, status=None, status_description=None):
+                self.put_calls += 1
+                if self.omit_fields:
+                    self.status = status
+                    self.desc = status_description
+                    return {"id": user_id}
+                # 模拟服务端规范化（去掉首尾空格，且状态标准化）
+                self.status = "active" if status == "join me" else status
+                self.desc = str(status_description or "").strip()
+                return {"id": user_id, "status": self.status, "statusDescription": self.desc}
+
+        cfg.set([
+            {"id": "s-fb-norm", "name": "兜底", "enabled": True, "conditions": [],
+             "status": "join me", "status_text": "  服务端规范化  ", "overlay_text": "闲着",
+             "hold_seconds": 0, "is_fallback": True},
+        ], "presence", "status_rules")
+        n_api = NormalizingAPI(omit_fields=False)
+        n_engine = PresenceEngine(
+            cfg, osc, matcher=matcher, api=n_api,
+            time_fn=lambda: norm_clock["t"],
+            wall_time_fn=lambda: norm_clock["wall"],
+            local_dt_fn=lambda: datetime(2026, 1, 2, 14, 0),
+            vrc_running_fn=lambda: True,
+            sound_fn=lambda: None,
+            vrc_check_interval=0.0,
+            manual_poll_interval=120.0,
+        )
+        n_engine.step()
+        check("PUT 返回与发送不同时 last_set_status 优先采用服务端返回",
+              n_engine.last_set_status == ("active", "服务端规范化"),
+              repr(n_engine.last_set_status))
+        norm_clock["t"] = 5130.0
+        n_engine.step()
+        check("后续 GET 返回服务端规范化值时不误判手动覆盖也不重复 PUT",
+              n_engine.manual_override_paused is False and n_api.put_calls == 1,
+              "paused=%s puts=%d" % (n_engine.manual_override_paused, n_api.put_calls))
+
+        n_api2 = NormalizingAPI(omit_fields=True)
+        n_engine2 = PresenceEngine(
+            cfg, osc, matcher=matcher, api=n_api2,
+            time_fn=lambda: norm_clock["t"],
+            wall_time_fn=lambda: norm_clock["wall"],
+            local_dt_fn=lambda: datetime(2026, 1, 2, 14, 0),
+            vrc_running_fn=lambda: True,
+            sound_fn=lambda: None,
+            vrc_check_interval=0.0,
+        )
+        n_engine2.step()
+        check("PUT 响应缺少 status/statusDescription 时退回发送值",
+              n_engine2.last_set_status == ("join me", "  服务端规范化  "),
+              repr(n_engine2.last_set_status))
+
         # 6. Matcher 因 presence 好友数条件拉取好友列表，并暴露房间信息
         cfg.set([], "rules")  # 无 exclude_friends 规则
         cfg.set([

@@ -96,7 +96,8 @@ class PresenceEngine:
         self.effective_overlay_text = ""
 
         self.last_api_switch_at = None
-        self.last_set_status = None       # (status, statusDescription) 程序上次写入的值
+        self.last_set_status = None       # (status, statusDescription) 程序上次写入后远端实际生效的值
+        self._last_desired_pair = None    # (status, statusDescription) 程序上次请求写入的原始值
         self.last_remote_status = None    # (status, statusDescription) 最近一次 /auth/user 读到的值
         self.manual_override_paused = False
         self.timed_pause_until = 0.0
@@ -176,6 +177,7 @@ class PresenceEngine:
             if enabled:
                 # 打开总开关时清除遗留状态，避免把旧状态误判为手动覆盖
                 self.last_set_status = None
+                self._last_desired_pair = None
                 self.manual_override_paused = False
                 self._reset_api_backoff_locked()
         self._wakeup.set()
@@ -199,6 +201,7 @@ class PresenceEngine:
             self.manual_override_paused = False
             self.timed_pause_until = 0.0
             self.last_set_status = None
+            self._last_desired_pair = None
             self._reset_api_backoff_locked()
             self._append_history(
                 from_status=(self.last_remote_status or ("", ""))[0],
@@ -533,7 +536,7 @@ class PresenceEngine:
                     desired_status = self.effective_status
                     desired_desc = truncate_status_description(self.effective_status_text)
                     desired_pair = (desired_status, desired_desc)
-                    if desired_pair != self.last_set_status:
+                    if desired_pair != self.last_set_status and desired_pair != self._last_desired_pair:
                         min_interval = self.get_min_switch_interval()
                         interval_ok = (self.last_api_switch_at is None) or (now - self.last_api_switch_at >= min_interval)
                         if interval_ok:
@@ -615,7 +618,7 @@ class PresenceEngine:
                 self._reset_api_backoff_locked()
                 return
             desired_pair = (self.effective_status, truncate_status_description(self.effective_status_text))
-            if desired_pair == self.last_set_status:
+            if desired_pair == self.last_set_status or (self.last_set_status is not None and desired_pair == self._last_desired_pair):
                 self._reset_api_backoff_locked()
                 return
             min_interval = self.get_min_switch_interval()
@@ -626,13 +629,15 @@ class PresenceEngine:
             if remote_pair == desired_pair:
                 self._reset_api_backoff_locked()
                 self.last_set_status = desired_pair
+                self._last_desired_pair = desired_pair
                 return
             put_info = (self.me_uid, desired_pair[0], desired_pair[1], remote_pair, self.active_rule_name)
 
         uid, desired_status, desired_desc, remote_pair, rule_name = put_info
+        put_res = None
         put_exc = None
         try:
-            api.update_status(
+            put_res = api.update_status(
                 uid,
                 status=desired_status,
                 status_description=desired_desc,
@@ -645,17 +650,25 @@ class PresenceEngine:
                 return
             if put_exc is None:
                 self._reset_api_backoff_locked()
-                desired_pair = (desired_status, desired_desc)
+                actual_status = desired_status
+                actual_desc = desired_desc
+                if isinstance(put_res, dict):
+                    if put_res.get("status") is not None:
+                        actual_status = str(put_res.get("status"))
+                    if put_res.get("statusDescription") is not None:
+                        actual_desc = str(put_res.get("statusDescription"))
+                actual_pair = (actual_status, actual_desc)
                 self.cookie_valid = True
                 self.api_error = ""
-                self.last_set_status = desired_pair
-                self.last_remote_status = desired_pair
+                self.last_set_status = actual_pair
+                self._last_desired_pair = (desired_status, desired_desc)
+                self.last_remote_status = actual_pair
                 self.last_api_switch_at = plan["now"]
                 self._append_history(
                     from_status=remote_pair[0],
                     from_desc=remote_pair[1],
-                    to_status=desired_status,
-                    to_desc=desired_desc,
+                    to_status=actual_status,
+                    to_desc=actual_desc,
                     rule_name=rule_name,
                     reason="规则命中切换",
                 )

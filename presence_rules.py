@@ -100,6 +100,7 @@ class EvaluationContext:
     """单次规则评估上下文（纯数据快照）。"""
     idle_seconds: float = 0.0
     recent_speech_fn: Optional[Callable[[float], float]] = None
+    voice_received: bool = False
     afk: Optional[bool] = None
     mute_self: Optional[bool] = None
     osc_online: bool = False
@@ -194,6 +195,8 @@ def summarize_condition(cond: dict, radar_rules: Optional[List[dict]] = None) ->
 # ---- 14 种条件实现 ----
 
 def _eval_speech_idle(cond, ctx: EvaluationContext):
+    if not getattr(ctx, "voice_received", False):
+        return False, "未收到 Voice"
     op = cond.get("operator", ">=")
     try:
         target_min = float(cond.get("minutes", 10))
@@ -209,6 +212,8 @@ def _sum_speech_idle(cond, _radar=None):
 
 
 def _eval_speech_recent(cond, ctx: EvaluationContext):
+    if not getattr(ctx, "voice_received", False):
+        return False, "未收到 Voice"
     try:
         minutes = float(cond.get("minutes", 3))
     except (TypeError, ValueError):

@@ -1245,10 +1245,11 @@ class PresenceTab(ttk.Frame):
         afk_val = osc.get("afk")
         mute_str = "未知" if mute_val is None else ("是" if mute_val else "否")
         afk_str = "未知" if afk_val is None else ("是" if afk_val else "否")
+        idle_disp = _fmt_duration(osc.get("idle_seconds", 0)) if osc.get("voice_received") else "未收到 Voice"
         speaking_tag = " [正在说话]" if osc.get("is_speaking") else ""
         self.live_speech_lbl.config(
             text="说话空闲: %s%s · Voice: %.2f · MuteSelf: %s · AFK: %s"
-            % (_fmt_duration(osc.get("idle_seconds", 0)), speaking_tag,
+            % (idle_disp, speaking_tag,
                float(osc.get("voice", 0.0)), mute_str, afk_str)
         )
 
@@ -1268,7 +1269,7 @@ class PresenceTab(ttk.Frame):
             % (_fmt_age(ages.get("Voice")), _fmt_age(ages.get("MuteSelf")), _fmt_age(ages.get("AFK")))
         )
 
-        # 警告优先展示：手动暂停 > 定时暂停 > OSC 失联 > Cookie/API 错误
+        # 警告优先展示：手动暂停 > 定时暂停 > OSC 失联 > 未收到 Voice > Cookie/API 错误
         if st["manual_override_paused"]:
             self.live_api_warn_lbl.config(text="⏸ 检测到手动改状态，已暂停自动切换", foreground=WARN)
         elif st["timed_pause_remaining"] > 0:
@@ -1278,6 +1279,8 @@ class PresenceTab(ttk.Frame):
             )
         elif st["vrc_running"] and not osc.get("osc_online"):
             self.live_api_warn_lbl.config(text="⚠ 收不到 VRChat 的 OSC（请在游戏动作菜单开启 OSC）", foreground=WARN)
+        elif st["vrc_running"] and not osc.get("voice_received"):
+            self.live_api_warn_lbl.config(text="⚠ 收不到 VRChat 的 Voice（检查 OSC）", foreground=WARN)
         elif st["api_error"]:
             self.live_api_warn_lbl.config(text="⚠ %s" % st["api_error"], foreground=ERR)
         elif osc.get("start_error"):

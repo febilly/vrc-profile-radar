@@ -1139,16 +1139,27 @@ def test_presence_osc_and_api_status():
     check("未开口时距上次开口按启动时间计算", abs(tracker.seconds_since_last_speech() - 60.0) < 1e-6)
     check("初始最近3分钟说话为0", abs(tracker.recent_speech_seconds(3) - 0.0) < 1e-6)
 
+    # 未收到 Voice 时 voice_received=False；mute_self 也不使其变成已收到
+    check("初始未收到 Voice", tracker.voice_received is False)
+
     # Voice <= 阈值不算说话
     tracker.update(voice=0.05, mute_self=False)
+    check("收到 Voice 后 voice_received=True", tracker.voice_received is True)
     check("Voice 等于阈值不算说话", not tracker.is_speaking)
 
-    # 开始说话 [160, 170] -> 10 秒
+    # 开始说话 [160, 170] -> 10 秒（每 ~2s 有 Voice 心跳）
     tracker.update(voice=0.2, mute_self=False)
     check("Voice > 阈值且未闭麦算正在说话", tracker.is_speaking)
     check("说话期间距上次开口为0", tracker.seconds_since_last_speech() == 0.0)
+    fake_t["t"] = 162.0
+    tracker.update(voice=0.22)
     fake_t["t"] = 164.0
+    tracker.update(voice=0.23)
     check("说话进行中累计秒数实时增长", abs(tracker.recent_speech_seconds(3) - 4.0) < 1e-6)
+    fake_t["t"] = 166.0
+    tracker.update(voice=0.25)
+    fake_t["t"] = 168.5
+    tracker.update(voice=0.21)
 
     # 闭麦立即结束说话
     fake_t["t"] = 170.0
@@ -1156,11 +1167,17 @@ def test_presence_osc_and_api_status():
     check("闭麦后停止说话（即使 Voice>阈值）", not tracker.is_speaking)
     check("闭麦后累计说话 10 秒", abs(tracker.recent_speech_seconds(3) - 10.0) < 1e-6)
 
-    # 取消闭麦且 Voice 仍高于阈值 -> 恢复说话 [180, 185] -> 5 秒
+    # 取消闭麦且近期 Voice 仍高于阈值 -> 恢复说话 [180, 185] -> 5 秒
+    fake_t["t"] = 179.0
+    tracker.update(voice=0.2)
     fake_t["t"] = 180.0
     check("停声10秒后 idle=10", abs(tracker.seconds_since_last_speech() - 10.0) < 1e-6)
     tracker.update(mute_self=False)
     check("取消闭麦且 Voice 仍高于阈值恢复说话", tracker.is_speaking)
+    fake_t["t"] = 181.5
+    tracker.update(voice=0.2)
+    fake_t["t"] = 183.5
+    tracker.update(voice=0.2)
     fake_t["t"] = 185.0
     tracker.update(voice=0.01)
     check("Voice 跌回阈值以下停止说话", not tracker.is_speaking)
@@ -1171,14 +1188,29 @@ def test_presence_osc_and_api_status():
     check("滑窗只统计最近3分钟内的说话", abs(tracker.recent_speech_seconds(3) - 5.0) < 1e-6)
     check("距上次开口 170 秒", abs(tracker.seconds_since_last_speech() - 170.0) < 1e-6)
 
+    # 超过 3 秒没收到新 Voice 消息：自动结束说话在最后一次收到 Voice 的时刻
+    fake_t["t"] = 1000.0
+    tracker.update(voice=0.3, mute_self=False)
+    fake_t["t"] = 1002.0
+    tracker.update(voice=0.25)
+    check("收到新 Voice 后仍在说话", tracker.is_speaking)
+    fake_t["t"] = 1005.5  # 距离最后一次 Voice(1002.0) 过了 3.5 秒 > 3 秒
+    check("超过3秒无新 Voice 自动停止说话", not tracker.snapshot()["is_speaking"])
+    check("说话区间结束在最后一次收到 Voice 时刻(1002.0 -> 2秒)",
+          abs(tracker.recent_speech_seconds(1) - 2.0) < 1e-6)
+    check("idle 从最后一次收到 Voice 时刻开始算(3.5秒)",
+          abs(tracker.seconds_since_last_speech() - 3.5) < 1e-6)
+
     # 2. PresenceOSC 状态暴露（不启动真实 OSCQuery / zeroconf）
     osc_t = {"t": 1000.0}
     osc = PresenceOSC(voice_threshold=0.05, time_fn=lambda: osc_t["t"])
     snap0 = osc.get_snapshot(vrc_running=True)
     check("未收到消息时 last_message_age 为 None", snap0["last_message_age"] is None)
     check("未收到消息且无服务时 osc_online 为 False", snap0["osc_online"] is False)
+    check("未收到 Voice 时 voice_received 为 False", snap0["voice_received"] is False)
 
     osc.handle_osc_message(PARAM_MUTE, False)
+    check("仅收到 MuteSelf 时 voice_received 仍为 False", osc.get_snapshot(vrc_running=True)["voice_received"] is False)
     osc_t["t"] = 1005.0
     osc.handle_osc_message(PARAM_VOICE, 0.3)
     osc_t["t"] = 1012.0
@@ -1186,12 +1218,16 @@ def test_presence_osc_and_api_status():
     osc_t["t"] = 1020.0
     snap1 = osc.get_snapshot(vrc_running=True)
     check("OSC 收到消息后在线", snap1["osc_online"] is True)
+    check("收到 Voice 后 voice_received 为 True", snap1["voice_received"] is True)
     check("暴露最后消息距今秒数", abs(snap1["last_message_age"] - 8.0) < 1e-6)
     check("暴露 Voice 参数最后收到时间", abs(snap1["param_ages"]["Voice"] - 15.0) < 1e-6)
     check("暴露 MuteSelf 参数最后收到时间", abs(snap1["param_ages"]["MuteSelf"] - 20.0) < 1e-6)
     check("暴露 AFK 参数最后收到时间", abs(snap1["param_ages"]["AFK"] - 8.0) < 1e-6)
     check("AFK 值正确记录", snap1["afk"] is True)
     check("VRChat 未运行时 osc_online 为 False", osc.get_snapshot(vrc_running=False)["osc_online"] is False)
+    osc.clear_vrc_session()
+    snap_cleared = osc.get_snapshot(vrc_running=True)
+    check("clear_vrc_session 后重置 voice_received 为 False", snap_cleared["voice_received"] is False)
 
     # 3. OSCQuery JSON 解析（叶子 VALUE[0] + 整棵树 CONTENTS 兜底）
     check("叶子节点提取 VALUE[0]", extract_oscjson_value({"VALUE": [True]}, PARAM_MUTE) is True)
@@ -1288,6 +1324,7 @@ def test_presence_rules_and_engine():
     ctx = EvaluationContext(
         idle_seconds=660.0,  # 11 分钟
         recent_speech_fn=lambda m: 8.0 if m >= 3 else 2.0,
+        voice_received=True,
         afk=False,
         mute_self=True,
         osc_online=True,
@@ -1309,6 +1346,13 @@ def test_presence_rules_and_engine():
     check("条件1 speech_idle 命中", evaluate_condition({"type": "speech_idle", "operator": ">=", "minutes": 10}, ctx)[0])
     check("条件1 speech_idle 未命中", not evaluate_condition({"type": "speech_idle", "operator": "<", "minutes": 10}, ctx)[0])
     check("条件2 speech_recent 命中", evaluate_condition({"type": "speech_recent", "minutes": 3, "operator": ">=", "seconds": 5}, ctx)[0])
+    ctx_no_voice = EvaluationContext(idle_seconds=660.0, recent_speech_fn=lambda _m: 8.0, voice_received=False, osc_online=True)
+    res_idle_nv = evaluate_condition({"type": "speech_idle", "operator": ">=", "minutes": 10}, ctx_no_voice)
+    res_rec_nv = evaluate_condition({"type": "speech_recent", "minutes": 3, "operator": ">=", "seconds": 5}, ctx_no_voice)
+    check("未收到 Voice 时 speech_idle 视为不满足且显示未收到 Voice",
+          res_idle_nv == (False, "未收到 Voice"), repr(res_idle_nv))
+    check("未收到 Voice 时 speech_recent 视为不满足且显示未收到 Voice",
+          res_rec_nv == (False, "未收到 Voice"), repr(res_rec_nv))
     check("条件3 afk=False 命中", evaluate_condition({"type": "afk", "value": False}, ctx)[0])
     check("条件3 afk 未知视为 False", evaluate_condition({"type": "afk", "value": False}, EvaluationContext(afk=None))[0])
     check("条件4 mute_self=True 命中", evaluate_condition({"type": "mute_self", "value": True}, ctx)[0])
@@ -1429,9 +1473,19 @@ def test_presence_rules_and_engine():
         engine.step()
         check("默认自动切换关闭时只评估不调 API", len(api.updates) == 0 and engine.active_rule_id == "s-fb")
 
-        # 开启自动切换 + 触发说话 6 秒 -> 命中「聊天中」并切换为 ask me，statusDescription 截断 32 字符
+        # 开启自动切换但在未收到 Voice 前（即使只收到 MuteSelf 且经过很长时间）不调 PUT 也不触发提醒
         cfg.set(True, "presence", "auto_switch_enabled")
         osc.handle_osc_message(PARAM_MUTE, False)
+        fake_clock["t"] = 1001.0
+        engine.step()
+        check("未收到 Voice 时即使自动切换开启也不调 PUT 且不触发提醒",
+              len(api.updates) == 0 and not any(e.get("type") == "presence_reminder" for e in events))
+
+        # 触发说话 6 秒 -> 命中「聊天中」并切换为 ask me，statusDescription 截断 32 字符
+        osc.handle_osc_message(PARAM_VOICE, 0.3)
+        fake_clock["t"] = 1003.0
+        osc.handle_osc_message(PARAM_VOICE, 0.3)
+        fake_clock["t"] = 1005.0
         osc.handle_osc_message(PARAM_VOICE, 0.3)
         fake_clock["t"] = 1006.0
         osc.handle_osc_message(PARAM_VOICE, 0.0)
@@ -1495,6 +1549,7 @@ def test_presence_rules_and_engine():
         check("手动覆盖暂停期间不调用 update_status", len(api.updates) == 2)
 
         # 恢复方式 1：远端改回程序上次设置的状态 ("join me", "闲着") -> 自动恢复
+        fake_clock["t"] = 1316.0
         osc.handle_osc_message(PARAM_VOICE, 0.3)
         fake_clock["t"] = 1318.0
         osc.handle_osc_message(PARAM_VOICE, 0.0)
@@ -1546,6 +1601,7 @@ def test_presence_rules_and_engine():
         check("冷却期(5分钟)内不重复触发提醒", not any(e.get("type") == "presence_reminder" for e in events))
 
         # 过冷却期（1600 + 301 = 1901s）后再开口->沉默 -> 再次触发
+        fake_clock["t"] = 1898.0
         osc.handle_osc_message(PARAM_VOICE, 0.3)
         fake_clock["t"] = 1900.0
         osc.handle_osc_message(PARAM_VOICE, 0.0)
@@ -1554,12 +1610,13 @@ def test_presence_rules_and_engine():
         engine.step()
         check("冷却期过后再次满足条件触发提醒", any(e.get("type") == "presence_reminder" for e in events))
 
-        # VRChat 未运行时不触发提醒也不改状态
+        # VRChat 未运行时不触发提醒也不改状态，且重置本会话 Voice 接收状态
         events.clear()
         fake_vrc["running"] = False
         fake_clock["t"] = 2500.0
         engine.step()
         check("VRChat 未运行时不触发提醒", not any(e.get("type") == "presence_reminder" for e in events))
+        check("VRChat 退出后重置 voice_received 标记", osc.speech.voice_received is False)
         fake_vrc["running"] = True
 
         # 401 状态暴露
@@ -1568,6 +1625,9 @@ def test_presence_rules_and_engine():
         engine._poll_remote_status()
         check("API 401 暴露 cookie_valid=False", engine.cookie_valid is False and "401" in engine.api_error)
         api.fail_401 = False
+
+        # 后续 5b/5c 测试 API 锁分离与退避前，重新送入一次 Voice 消息
+        osc.handle_osc_message(PARAM_VOICE, 0.0)
 
         # 5b. 锁分离与并发防护：网络请求阻塞期间 get_state() 不被卡住且不并发发第二个请求
         blocking_started = threading.Event()
@@ -1891,6 +1951,22 @@ def test_presence_ui_overlay_and_demo():
               ov.body.winfo_manager() == "pack"
               and ov.presence_bar.winfo_manager() == "pack"
               and ov.collapsed_line.winfo_manager() == "")
+
+        # 未收到 Voice 时悬浮窗状态栏与状态切换页提示
+        osc.clear_vrc_session()
+        osc.handle_osc_message(PARAM_MUTE, False)
+        fake_t["t"] = 700.0
+        engine.step()
+        ov._presence_state = engine.get_state()
+        ov._refresh_presence_bar()
+        win.presence_tab.refresh_live()
+        root.update()
+        check("未收到 Voice 时悬浮窗显示警告文案",
+              ov.presence_label.cget("text") == "⚠ 收不到 VRChat 的 Voice（检查 OSC）",
+              ov.presence_label.cget("text"))
+        check("未收到 Voice 时状态切换页显示未收到 Voice 与告警",
+              "未收到 Voice" in win.presence_tab.live_speech_lbl.cget("text")
+              and "收不到 VRChat 的 Voice" in win.presence_tab.live_api_warn_lbl.cget("text"))
 
         # Demo FakeAPI.update_status & setup_presence 不修改真实配置
         cfg.set(False, "presence", "auto_switch_enabled")

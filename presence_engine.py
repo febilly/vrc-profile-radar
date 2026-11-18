@@ -261,11 +261,16 @@ class PresenceEngine:
         room_dur_min = max(0.0, (now - entered_at) / 60.0) if (in_room and entered_at is not None) else 0.0
 
         dt = self._local_dt_fn()
-        recent_fn = self.osc.speech.recent_speech_seconds if (self.osc is not None and hasattr(self.osc, "speech")) else (lambda _m: 0.0)
+        recent_fn = (
+            (lambda m, _n=now: self.osc.speech.recent_speech_seconds(m, now=_n))
+            if (self.osc is not None and hasattr(self.osc, "speech"))
+            else (lambda _m: 0.0)
+        )
 
         return EvaluationContext(
             idle_seconds=float(osc_snap.get("idle_seconds", 0.0)),
             recent_speech_fn=recent_fn,
+            voice_received=bool(osc_snap.get("voice_received", False)),
             afk=osc_snap.get("afk"),
             mute_self=osc_snap.get("mute_self"),
             osc_online=bool(osc_snap.get("osc_online", False)),
@@ -483,7 +488,7 @@ class PresenceEngine:
                 new_eval[rid] = {"matched": bool(rrule.get("enabled", True) and all_ok), "conds": cond_res}
 
                 st = self._reminder_state.setdefault(rid, {"was_satisfied": False, "last_triggered_at": None})
-                if not rem_enabled or not self.vrc_running or not rrule.get("enabled", True):
+                if not rem_enabled or not self.vrc_running or not rrule.get("enabled", True) or not ctx.voice_received:
                     st["was_satisfied"] = False
                     continue
 
@@ -524,7 +529,7 @@ class PresenceEngine:
             if auto_on and self.vrc_running and has_api and not self._api_inflight and now >= self._api_retry_after:
                 need_switch = False
                 desired_pair = None
-                if not paused and self.effective_status != STATUS_KEEP:
+                if not paused and self.effective_status != STATUS_KEEP and ctx.voice_received:
                     desired_status = self.effective_status
                     desired_desc = truncate_status_description(self.effective_status_text)
                     desired_pair = (desired_status, desired_desc)
@@ -606,7 +611,7 @@ class PresenceEngine:
             if self.manual_override_paused or not self.is_auto_switch_enabled() or not self.vrc_running:
                 self._reset_api_backoff_locked()
                 return
-            if self.timed_pause_until > cur_now or self.effective_status == STATUS_KEEP:
+            if self.timed_pause_until > cur_now or self.effective_status == STATUS_KEEP or not self._last_context.voice_received:
                 self._reset_api_backoff_locked()
                 return
             desired_pair = (self.effective_status, truncate_status_description(self.effective_status_text))
@@ -735,6 +740,7 @@ class PresenceEngine:
             st["cookie_valid"],
             st["api_error"],
             osc.get("osc_online"),
+            osc.get("voice_received"),
             int(osc.get("idle_seconds", 0) // 10),
         )
         if force or sig != self._last_state_sig:

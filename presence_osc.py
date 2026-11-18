@@ -26,40 +26,53 @@ _PARAM_SHORT_NAME = {
 }
 
 
+VOICE_STALE_SECONDS = 3.0
+
+
 class SpeechTracker:
     """基于 Voice 音量与 MuteSelf 状态的说话区间追踪器（可注入假时钟）。"""
 
-    def __init__(self, voice_threshold=0.05, time_fn=None, max_history_seconds=3600.0):
+    def __init__(self, voice_threshold=0.05, time_fn=None, max_history_seconds=3600.0,
+                 voice_timeout=VOICE_STALE_SECONDS):
         self._time_fn = time_fn or time.monotonic
         self._lock = threading.RLock()
         self.voice_threshold = max(0.0, float(voice_threshold))
         self.max_history_seconds = max(60.0, float(max_history_seconds))
+        self.voice_timeout = max(0.5, float(voice_timeout))
 
         now = self._time_fn()
         self._start_time = now
         self.voice = 0.0
         self.mute_self = None       # Optional[bool]
         self.is_speaking = False
+        self.voice_received = False
+        self._last_voice_at = None
         self._current_start = None
         self._last_speech_end = None
         self._intervals = []        # [(start, end), ...]
 
     def set_threshold(self, threshold):
         with self._lock:
+            now = self._time_fn()
+            self._expire_stale_voice_locked(now)
             self.voice_threshold = max(0.0, float(threshold))
-            self._reevaluate_locked(self._time_fn())
+            self._reevaluate_locked(now)
 
     def update(self, voice=None, mute_self=None):
         """更新最新 Voice / MuteSelf 并记录说话区间起止。"""
         with self._lock:
+            now = self._time_fn()
+            self._expire_stale_voice_locked(now)
             if voice is not None:
                 try:
                     self.voice = float(voice)
+                    self.voice_received = True
+                    self._last_voice_at = now
                 except (TypeError, ValueError):
                     pass
             if mute_self is not None:
                 self.mute_self = bool(mute_self)
-            self._reevaluate_locked(self._time_fn())
+            self._reevaluate_locked(now)
 
     def force_stop(self):
         """VRChat 退出或连接断开时强制结束当前说话区间。"""
@@ -67,15 +80,39 @@ class SpeechTracker:
             self.voice = 0.0
             if self.is_speaking:
                 now = self._time_fn()
-                if self._current_start is not None and now > self._current_start:
-                    self._intervals.append((self._current_start, now))
-                self._last_speech_end = now
+                end_t = self._last_voice_at if (self._last_voice_at is not None and now - self._last_voice_at > self.voice_timeout) else now
+                if self._current_start is not None and end_t > self._current_start:
+                    self._intervals.append((self._current_start, end_t))
+                if self._last_speech_end is None or end_t > self._last_speech_end:
+                    self._last_speech_end = end_t
                 self._current_start = None
                 self.is_speaking = False
                 self._prune_locked(now)
 
+    def reset_session(self):
+        """VRChat 退出时重置会话级说话状态与已收到 Voice 标记。"""
+        with self._lock:
+            self.force_stop()
+            self.voice_received = False
+            self._last_voice_at = None
+            self.mute_self = None
+
+    def _expire_stale_voice_locked(self, now):
+        """超过 voice_timeout (3s) 没收到新 Voice 时，把说话区间结束在最后一次收到 Voice 的时刻。"""
+        if self._last_voice_at is not None and (now - self._last_voice_at) > self.voice_timeout:
+            if self.is_speaking:
+                end_t = self._last_voice_at
+                self.is_speaking = False
+                if self._current_start is not None and end_t > self._current_start:
+                    self._intervals.append((self._current_start, end_t))
+                if self._last_speech_end is None or end_t > self._last_speech_end:
+                    self._last_speech_end = end_t
+                self._current_start = None
+                self._prune_locked(now)
+            self.voice = 0.0
+
     def _reevaluate_locked(self, now):
-        speaking_now = (self.voice > self.voice_threshold) and (self.mute_self is not True)
+        speaking_now = self.voice_received and (self.voice > self.voice_threshold) and (self.mute_self is not True)
         if speaking_now and not self.is_speaking:
             self.is_speaking = True
             self._current_start = now
@@ -96,6 +133,7 @@ class SpeechTracker:
         """距离上次开口的秒数；正在说话时为 0；尚未开过口时从追踪开始计时。"""
         with self._lock:
             cur = self._time_fn() if now is None else now
+            self._expire_stale_voice_locked(cur)
             if self.is_speaking:
                 return 0.0
             if self._last_speech_end is not None:
@@ -106,6 +144,7 @@ class SpeechTracker:
         """最近 N 分钟累计说话秒数。"""
         with self._lock:
             cur = self._time_fn() if now is None else now
+            self._expire_stale_voice_locked(cur)
             window_sec = max(0.0, float(minutes)) * 60.0
             if window_sec <= 0.0:
                 return 0.0
@@ -121,6 +160,23 @@ class SpeechTracker:
                     total += cur - s
             return total
 
+    def snapshot(self, now=None):
+        with self._lock:
+            cur = self._time_fn() if now is None else now
+            self._expire_stale_voice_locked(cur)
+            if self.is_speaking:
+                idle = 0.0
+            elif self._last_speech_end is not None:
+                idle = max(0.0, cur - self._last_speech_end)
+            else:
+                idle = max(0.0, cur - self._start_time)
+            return {
+                "voice": self.voice,
+                "is_speaking": self.is_speaking,
+                "idle_seconds": idle,
+                "voice_received": self.voice_received,
+            }
+
     def seed_demo_state(self, recent_duration=0.0, idle_seconds=None):
         """演示模式专用：注入虚拟说话区间或空闲时长，不影响真实运行逻辑。"""
         with self._lock:
@@ -128,6 +184,8 @@ class SpeechTracker:
             self._intervals.clear()
             self.is_speaking = False
             self._current_start = None
+            self.voice_received = True
+            self._last_voice_at = now
             if recent_duration > 0:
                 end_t = now - max(0.0, float(idle_seconds or 0.0))
                 start_t = end_t - float(recent_duration)
@@ -276,10 +334,16 @@ class PresenceOSC:
         self._notify()
 
     def clear_vrc_session(self):
-        """VRChat 退出时清理当前会话的活跃说话/服务在线状态。"""
-        self.speech.force_stop()
+        """VRChat 退出时清理当前会话的活跃说话/Voice接收/服务在线状态。"""
+        self.speech.reset_session()
         with self._lock:
             self.voice = 0.0
+            self.mute_self = None
+            self.afk = None
+            self.last_message_at = None
+            self.last_message_wall = None
+            self.param_last_at = {"Voice": None, "MuteSelf": None, "AFK": None}
+            self.param_last_wall = {"Voice": None, "MuteSelf": None, "AFK": None}
             self.vrc_osc_service_present = False
 
     def is_osc_online(self, vrc_running=True):
@@ -291,17 +355,20 @@ class PresenceOSC:
     def get_snapshot(self, now=None, vrc_running=True):
         with self._lock:
             cur = self._time_fn() if now is None else now
+            speech_snap = self.speech.snapshot(cur)
+            self.voice = speech_snap["voice"]
             last_age = (cur - self.last_message_at) if self.last_message_at is not None else None
             param_ages = {
                 k: ((cur - t) if t is not None else None)
                 for k, t in self.param_last_at.items()
             }
             return {
-                "voice": self.voice,
+                "voice": speech_snap["voice"],
                 "mute_self": self.mute_self,
                 "afk": self.afk,
-                "is_speaking": self.speech.is_speaking,
-                "idle_seconds": self.speech.seconds_since_last_speech(cur),
+                "is_speaking": speech_snap["is_speaking"],
+                "idle_seconds": speech_snap["idle_seconds"],
+                "voice_received": speech_snap["voice_received"],
                 "last_message_age": last_age,
                 "last_message_wall": self.last_message_wall,
                 "param_ages": param_ages,

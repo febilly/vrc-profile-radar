@@ -677,6 +677,9 @@ class Overlay:
             elif st.get("vrc_running") and not (st.get("osc") or {}).get("osc_online"):
                 text += " · ⚠ 收不到 VRChat 的 OSC"
                 fg_col = WARN
+            elif st.get("vrc_running") and not (st.get("osc") or {}).get("voice_received"):
+                text = "⚠ 收不到 VRChat 的 Voice（检查 OSC）"
+                fg_col = WARN
             elif auto_on and st.get("cookie_valid") is False:
                 err = st.get("api_error") or ""
                 text += " · ⚠ 未配置 Cookie" if ("未配置" in err or not err) else " · ⚠ Cookie 已失效"

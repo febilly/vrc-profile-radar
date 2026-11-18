@@ -84,14 +84,16 @@ def slim_profile(full):
 
 
 class Matcher:
-    def __init__(self, config, cache, api=None, log_dir=""):
+    def __init__(self, config, cache, api=None, log_dir="", time_fn=None):
         self.config = config
         self.cache = cache
         self.api = api
+        self._time_fn = time_fn or time.monotonic
         self.llm = LLMMatcher(config, cache)
         self.sinks = []
         self.debounce = float(config.get("scan", "debounce_seconds", default=3.0) or 3.0)
         self.profile_cache_hours = float(config.get("api", "profile_cache_hours", default=4) or 4)
+        self.radar_enabled = bool(config.get("radar", "enabled", default=True))
 
         self._players = {}          # key -> {"name", "user_id"}
         self._profiles = {}         # user_id -> slim profile
@@ -105,6 +107,7 @@ class Matcher:
         self._local_name = ""
         self.location = ""
         self.world_name = ""
+        self.room_entered_at = None
         self._cookie_error = False
         self._llm_warned = False
 
@@ -177,8 +180,20 @@ class Matcher:
     def reload_settings(self):
         self.debounce = float(self.config.get("scan", "debounce_seconds", default=3.0) or 3.0)
         self.profile_cache_hours = float(self.config.get("api", "profile_cache_hours", default=4) or 4)
+        new_radar = bool(self.config.get("radar", "enabled", default=True))
+        was_radar = self.radar_enabled
+        self.radar_enabled = new_radar
         if hasattr(self, "plugin_manager"):
             self.plugin_manager.reload()
+        if not new_radar:
+            with self._lock:
+                if self._matches:
+                    self._matches.clear()
+                    self._emit_matches()
+            self._status("雷达已关闭")
+        elif not was_radar and new_radar:
+            self.rescan(immediate=True)
+        self._ensure_friends()
 
     def set_api(self, api):
         """替换 API 客户端（设置里换了 Cookie 后调用）：好友/身份缓存一并失效。"""
@@ -198,6 +213,7 @@ class Matcher:
                 self.location = ev.get("location", "")
                 if ev.get("world_id"):
                     self.location = self.location or ev["world_id"]
+                self.room_entered_at = self._time_fn()
                 self._players.clear()
                 self._matches.clear()
                 self._profiles.clear()
@@ -266,6 +282,13 @@ class Matcher:
                 self._status("扫描出错: %s" % exc, level="error")
 
     def run_scan(self):
+        if not self.radar_enabled:
+            self._ensure_friends()
+            with self._lock:
+                if self._matches:
+                    self._matches.clear()
+                    self._emit_matches()
+            return
         with self._lock:
             snapshot = list(self._players.values())
         if not snapshot:
@@ -579,9 +602,22 @@ class Matcher:
         if changed:
             self.config.schedule_save()
 
+    def _needs_friends_data(self):
+        if any(r.exclude_friends for r in self._enabled_rules(EXCLUDE)):
+            return True
+        from presence_rules import rules_require_friends
+        s_rules = self.config.get("presence", "status_rules", default=[]) or []
+        r_rules = self.config.get("presence", "reminder_rules", default=[]) or []
+        return rules_require_friends(s_rules, r_rules)
+
+    def refresh_friends_if_needed(self):
+        self._ensure_friends()
+
     def _ensure_friends(self):
-        """有排除规则需要好友数据时，确保好友列表已加载（过期自动刷新）。"""
-        if not any(r.exclude_friends for r in self._enabled_rules(EXCLUDE)):
+        """排除规则或状态切换好友条件需要好友数据时，确保好友列表已加载（过期自动刷新）。"""
+        if not self._needs_friends_data():
+            return
+        if not self.api or not getattr(self.api, "configured", False):
             return
         if self._friends_loading:
             return
@@ -589,6 +625,41 @@ class Matcher:
             return
         self._friends_loading = True
         threading.Thread(target=self._fetch_friends, daemon=True, name="FriendsFetch").start()
+
+    def get_presence_room_info(self):
+        """供状态切换规则引擎读取当前房间人数、好友数、世界、雷达命中等快照。"""
+        with self._lock:
+            room_uids = set()
+            room_names = {}
+            for p in self._players.values():
+                uid = p.get("user_id")
+                if uid:
+                    room_uids.add(uid)
+                    room_names[uid] = p.get("name", "")
+            friends_in_room = sum(1 for uid in room_uids if uid in self._friends and uid != self._local_uid)
+            by_rule = {}
+            matched_names = []
+            for m in self._matches.values():
+                if m.get("name"):
+                    matched_names.append(m["name"])
+                for r in m.get("rules", []):
+                    rid = r.get("id")
+                    if rid:
+                        by_rule[rid] = by_rule.get(rid, 0) + 1
+            return {
+                "players_count": len(self._players),
+                "room_user_ids": room_uids,
+                "room_user_names": room_names,
+                "location": self.location,
+                "world_name": self.world_name,
+                "in_room": bool(self.location or self.world_name or self._players),
+                "room_entered_at": self.room_entered_at,
+                "friends": dict(self._friends),
+                "friends_in_room": friends_in_room,
+                "radar_matched_total": len(self._matches),
+                "radar_matched_by_rule": by_rule,
+                "radar_matched_names": matched_names,
+            }
 
     def _fetch_friends(self):
         try:

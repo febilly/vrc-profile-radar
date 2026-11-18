@@ -1250,6 +1250,374 @@ def test_presence_osc_and_api_status():
         check("update_status 正确抛出 401 异常", got_401)
 
 
+def test_presence_rules_and_engine():
+    print("== 状态切换规则引擎（14类条件/保持/抢占/防误改/提醒/导入导出） ==")
+    import json
+    from datetime import datetime
+    import vrchat_api
+    from presence_osc import PresenceOSC, PARAM_VOICE, PARAM_MUTE, PARAM_AFK
+    from presence_rules import (
+        CONDITION_REGISTRY,
+        EvaluationContext,
+        STATUS_KEEP,
+        default_reminder_rules,
+        default_status_rules,
+        evaluate_condition,
+        format_presence_text,
+        load_presence_rules_payload,
+        normalize_status_rules,
+        parse_instance_type,
+        presence_rules_payload,
+        reminder_rule_signature,
+        status_rule_signature,
+        summarize_condition,
+    )
+    from presence_engine import PresenceEngine
+
+    # 1. 实例类型解析（6 种 + 未知）
+    check("解析 public 实例", parse_instance_type("wrld_abc:12345~region(jp)") == "public")
+    check("解析 friends+ 实例", parse_instance_type("wrld_abc:12345~hidden(usr_1)~region(jp)") == "friends+")
+    check("解析 friends 实例", parse_instance_type("wrld_abc:12345~friends(usr_1)~region(jp)") == "friends")
+    check("解析 invite+ 实例", parse_instance_type("wrld_abc:12345~private(usr_1)~canRequestInvite~region(jp)") == "invite+")
+    check("解析 invite 实例", parse_instance_type("wrld_abc:12345~private(usr_1)~region(jp)") == "invite")
+    check("解析 group 实例", parse_instance_type("wrld_abc:12345~group(grp_1)~groupAccessType(members)~region(jp)") == "group")
+    check("解析未知实例", parse_instance_type("") == "未知")
+
+    # 2. 14 种条件注册与评估
+    check("注册表包含全部 14 种条件", len(CONDITION_REGISTRY) == 14, str(len(CONDITION_REGISTRY)))
+    ctx = EvaluationContext(
+        idle_seconds=660.0,  # 11 分钟
+        recent_speech_fn=lambda m: 8.0 if m >= 3 else 2.0,
+        afk=False,
+        mute_self=True,
+        osc_online=True,
+        players_count=5,
+        instance_type="friends+",
+        world_name="The Great Pug JP",
+        in_room=True,
+        room_duration_minutes=12.0,
+        friends_in_room=2,
+        room_user_ids={"usr_a", "usr_b", "usr_c"},
+        room_user_names={"usr_a": "Alice", "usr_b": "Bob"},
+        radar_matched_total=3,
+        radar_matched_by_rule={"r_jp": 2, "r_x": 1},
+        radar_matched_names=["Alice", "Bob", "Carol", "Dave"],
+        local_hour=23,
+        local_minute=30,
+        local_weekday=4,  # 周五
+    )
+    check("条件1 speech_idle 命中", evaluate_condition({"type": "speech_idle", "operator": ">=", "minutes": 10}, ctx)[0])
+    check("条件1 speech_idle 未命中", not evaluate_condition({"type": "speech_idle", "operator": "<", "minutes": 10}, ctx)[0])
+    check("条件2 speech_recent 命中", evaluate_condition({"type": "speech_recent", "minutes": 3, "operator": ">=", "seconds": 5}, ctx)[0])
+    check("条件3 afk=False 命中", evaluate_condition({"type": "afk", "value": False}, ctx)[0])
+    check("条件3 afk 未知视为 False", evaluate_condition({"type": "afk", "value": False}, EvaluationContext(afk=None))[0])
+    check("条件4 mute_self=True 命中", evaluate_condition({"type": "mute_self", "value": True}, ctx)[0])
+    check("条件5 osc_online=True 命中", evaluate_condition({"type": "osc_online", "value": True}, ctx)[0])
+    check("条件6 players_count 命中", evaluate_condition({"type": "players_count", "operator": ">=", "value": 5}, ctx)[0])
+    check("条件7 instance_type 命中", evaluate_condition({"type": "instance_type", "value": "friends+"}, ctx)[0])
+    check("条件8 world_name_contains 命中(不区分大小写)", evaluate_condition({"type": "world_name_contains", "keyword": "great pug"}, ctx)[0])
+    check("条件9 room_duration 命中", evaluate_condition({"type": "room_duration", "operator": ">=", "minutes": 10}, ctx)[0])
+    check("条件10 friends_in_room 命中", evaluate_condition({"type": "friends_in_room", "operator": ">=", "value": 2}, ctx)[0])
+    check("条件11 specific_users(any) 命中", evaluate_condition({"type": "specific_users_in_room", "mode": "any", "users": [{"user_id": "usr_b"}, {"user_id": "usr_z"}]}, ctx)[0])
+    check("条件11 specific_users(all) 缺人未命中", not evaluate_condition({"type": "specific_users_in_room", "mode": "all", "users": [{"user_id": "usr_b"}, {"user_id": "usr_z"}]}, ctx)[0])
+    check("条件12 radar_matches_count 指定规则命中", evaluate_condition({"type": "radar_matches_count", "rule_id": "r_jp", "operator": ">=", "value": 2}, ctx)[0])
+    check("条件12 radar_matches_count 任一规则命中", evaluate_condition({"type": "radar_matches_count", "rule_id": "", "operator": ">=", "value": 3}, ctx)[0])
+    check("条件13 time_range 跨午夜 23:30 命中", evaluate_condition({"type": "time_range", "start": "22:00", "end": "06:00"}, ctx)[0])
+    ctx_day = EvaluationContext(local_hour=12, local_minute=0)
+    check("条件13 time_range 跨午夜 12:00 未命中", not evaluate_condition({"type": "time_range", "start": "22:00", "end": "06:00"}, ctx_day)[0])
+    check("条件14 weekdays 命中周五(4)", evaluate_condition({"type": "weekdays", "days": [4, 5]}, ctx)[0])
+    check("条件摘要可读", "22:00~06:00" in summarize_condition({"type": "time_range", "start": "22:00", "end": "06:00"}))
+
+    # 3. 占位符替换
+    formatted = format_presence_text(
+        "{idle_min}分钟/{players}人/{friends}友/{rule}/{radar_matches}",
+        ctx, rule_name="闲着",
+    )
+    check("占位符全部替换且 radar_matches 最多 3 人",
+          formatted == "11分钟/5人/2友/闲着/Alice、Bob、Carol", formatted)
+    check("append_radar_matches 有命中时附加提示",
+          format_presence_text("{idle_min} 分钟没开口了", ctx, append_radar=True) == "11 分钟没开口了 · 房间里有 Alice、Bob、Carol 符合规则")
+    check("append_radar_matches 无命中时不附加",
+          format_presence_text("{idle_min} 分钟没开口了", EvaluationContext(idle_seconds=660), append_radar=True) == "11 分钟没开口了")
+
+    # 4. 旧 config 自动补齐默认 presence 与 radar 字段，且 auto_switch 默认关闭
+    tmpdir = tempfile.mkdtemp()
+    try:
+        legacy_cfg_path = os.path.join(tmpdir, "legacy_config.json")
+        with open(legacy_cfg_path, "w", encoding="utf-8") as f:
+            json.dump({"rules": []}, f)
+        cfg = config_mod.Config(legacy_cfg_path)
+        check("旧配置自动补全 radar.enabled=True", cfg.get("radar", "enabled") is True)
+        check("旧配置自动补全 presence.auto_switch_enabled=False", cfg.get("presence", "auto_switch_enabled") is False)
+        check("旧配置自动补全默认状态规则(含兜底)", len(cfg.get("presence", "status_rules")) == 3)
+        check("旧配置自动补全默认提醒规则", len(cfg.get("presence", "reminder_rules")) == 2)
+
+        # 5. PresenceEngine：状态规则优先级、保持期、高优先级抢占、防抖间隔、手动覆盖、提醒、401
+        fake_clock = {"t": 1000.0, "wall": 1700000000.0}
+        fake_vrc = {"running": True}
+        sounds = []
+
+        class MockPresenceAPI:
+            configured = True
+            def __init__(self):
+                self.status = "join me"
+                self.desc = "闲着，来找我玩"
+                self.updates = []
+                self.me_calls = 0
+                self.fail_401 = False
+
+            def get_me(self):
+                self.me_calls += 1
+                if self.fail_401:
+                    raise vrchat_api.VRChatAPIError("HTTP 401", status=401)
+                return {"id": "usr_me", "status": self.status, "statusDescription": self.desc}
+
+            def update_status(self, user_id, status=None, status_description=None):
+                if self.fail_401:
+                    raise vrchat_api.VRChatAPIError("HTTP 401", status=401)
+                self.status = status
+                self.desc = vrchat_api.truncate_status_description(status_description)
+                self.updates.append((user_id, self.status, self.desc))
+                return {"id": user_id, "status": self.status, "statusDescription": self.desc}
+
+        osc = PresenceOSC(voice_threshold=0.05, time_fn=lambda: fake_clock["t"])
+        api = MockPresenceAPI()
+        cache = CacheStore(os.path.join(tmpdir, "c.db"))
+        matcher = Matcher(cfg, cache, api=api, time_fn=lambda: fake_clock["t"])
+
+        # 配置房间与好友数据，测试 Matcher 对 presence 好友条件的联动
+        cfg.set([
+            {
+                "id": "s-afk", "name": "AFK", "enabled": True,
+                "conditions": [{"type": "afk", "value": True}],
+                "status": STATUS_KEEP, "status_text": "", "overlay_text": "AFK", "hold_seconds": 0, "is_fallback": False,
+            },
+            {
+                "id": "s-chat", "name": "聊天中", "enabled": True,
+                "conditions": [{"type": "speech_recent", "minutes": 3, "operator": ">=", "seconds": 5}],
+                "status": "ask me", "status_text": "聊天中_超长描述测试123456789012345678901234567890",
+                "overlay_text": "聊天中", "hold_seconds": 30, "is_fallback": False,
+            },
+            {
+                "id": "s-fb", "name": "兜底", "enabled": True, "conditions": [],
+                "status": "join me", "status_text": "闲着", "overlay_text": "闲着", "hold_seconds": 0, "is_fallback": True,
+            },
+        ], "presence", "status_rules")
+        cfg.set([
+            {
+                "id": "r-idle", "name": "未开口", "enabled": True,
+                "conditions": [{"type": "speech_idle", "operator": ">=", "minutes": 1}],
+                "text": "{idle_min} 分钟没开口了",
+                "append_radar_matches": True, "play_sound": True, "cooldown_minutes": 5,
+            }
+        ], "presence", "reminder_rules")
+
+        engine = PresenceEngine(
+            cfg, osc, matcher=matcher, api=api,
+            time_fn=lambda: fake_clock["t"],
+            wall_time_fn=lambda: fake_clock["wall"],
+            local_dt_fn=lambda: datetime(2026, 1, 2, 14, 0),
+            vrc_running_fn=lambda: fake_vrc["running"],
+            sound_fn=lambda: sounds.append("beep"),
+            vrc_check_interval=0.0,
+            manual_poll_interval=120.0,
+        )
+        events = []
+        engine.sinks.append(events.append)
+
+        # 默认 auto_switch=False -> 评估状态但绝不调 update_status
+        engine.step()
+        check("默认自动切换关闭时只评估不调 API", len(api.updates) == 0 and engine.active_rule_id == "s-fb")
+
+        # 开启自动切换 + 触发说话 6 秒 -> 命中「聊天中」并切换为 ask me，statusDescription 截断 32 字符
+        cfg.set(True, "presence", "auto_switch_enabled")
+        osc.handle_osc_message(PARAM_MUTE, False)
+        osc.handle_osc_message(PARAM_VOICE, 0.3)
+        fake_clock["t"] = 1006.0
+        osc.handle_osc_message(PARAM_VOICE, 0.0)
+        engine.step()
+        check("命中「聊天中」并调用 update_status", len(api.updates) == 1 and api.updates[0][1] == "ask me")
+        check("statusDescription 自动截断到 32 字符", len(api.updates[0][2]) == 32)
+        check("记录切换历史", len(engine.get_history()) == 1 and engine.get_history()[0]["to_status"] == "ask me")
+
+        # 测试保持期 hold_seconds=30：清除说话窗口需要时间，改用新规则或测试保持期期间不掉回兜底
+        # 若把 s-chat 条件暂时模拟为不满足（等待 181s？先用短窗口验证 hold 与抢占）
+        cfg.set([
+            {
+                "id": "s-afk", "name": "AFK", "enabled": True,
+                "conditions": [{"type": "afk", "value": True}],
+                "status": STATUS_KEEP, "status_text": "", "overlay_text": "AFK", "hold_seconds": 0, "is_fallback": False,
+            },
+            {
+                "id": "s-chat", "name": "聊天中", "enabled": True,
+                "conditions": [{"type": "speech_idle", "operator": "<=", "minutes": 0.1}],  # 6秒内开口
+                "status": "ask me", "status_text": "聊天中", "overlay_text": "聊天中", "hold_seconds": 30, "is_fallback": False,
+            },
+            {
+                "id": "s-fb", "name": "兜底", "enabled": True, "conditions": [],
+                "status": "join me", "status_text": "闲着", "overlay_text": "闲着", "hold_seconds": 0, "is_fallback": True,
+            },
+        ], "presence", "status_rules")
+        fake_clock["t"] = 1010.0  # idle=4s <= 6s，刷新 hold_until = 1040.0
+        engine.step()
+        fake_clock["t"] = 1020.0  # idle=14s > 6s（条件失效），仍在 hold_until=1040 内 -> 保持「聊天中」
+        engine.step()
+        check("保持期内条件失效仍保持原规则", engine.active_rule_id == "s-chat")
+
+        # 更高优先级规则 AFK 在保持期内立即抢占
+        osc.handle_osc_message(PARAM_AFK, True)
+        engine.step()
+        check("高优先级规则 AFK 在保持期内立即抢占", engine.active_rule_id == "s-afk")
+        osc.handle_osc_message(PARAM_AFK, False)
+
+        # 超过保持期 1040s，但距上次 API 切换(1006s)不足 60s -> 先评估到兜底但受最短切换间隔拦截，等到 >= 1066s 才切换
+        fake_clock["t"] = 1050.0
+        engine.step()
+        check("超过保持期回到兜底规则", engine.active_rule_id == "s-fb")
+        check("未满最短切换间隔(60s)不发 API 请求", len(api.updates) == 1)
+
+        fake_clock["t"] = 1067.0
+        engine.step()
+        check("满最短切换间隔后执行第二次切换(join me)", len(api.updates) == 2 and api.updates[1][1] == "join me")
+
+        # 手动覆盖检测：玩家在游戏里手动把状态改成 busy -> 周期轮询发现并暂停自动切换
+        api.status = "busy"
+        api.desc = "勿扰"
+        fake_clock["t"] = 1190.0  # 距离上次 poll (1067s) > 120s
+        engine.step()
+        check("检测到手动修改状态后自动暂停", engine.manual_override_paused is True)
+
+        # 暂停期间即使命中聊天中也不允许改状态
+        osc.handle_osc_message(PARAM_VOICE, 0.3)
+        fake_clock["t"] = 1192.0
+        osc.handle_osc_message(PARAM_VOICE, 0.0)
+        engine.step()
+        check("手动覆盖暂停期间不调用 update_status", len(api.updates) == 2)
+
+        # 恢复方式 1：远端改回程序上次设置的状态 ("join me", "闲着") -> 自动恢复
+        osc.handle_osc_message(PARAM_VOICE, 0.3)
+        fake_clock["t"] = 1318.0
+        osc.handle_osc_message(PARAM_VOICE, 0.0)
+        api.status = "join me"
+        api.desc = "闲着"
+        fake_clock["t"] = 1320.0
+        engine.step()
+        check("远端状态改回一致后自动恢复切换", engine.manual_override_paused is False)
+        check("自动恢复后重新应用当前命中的聊天规则", len(api.updates) == 3 and api.updates[2][1] == "ask me")
+
+        # 恢复方式 2：手动覆盖暂停后点"恢复自动切换"
+        api.status = "busy"
+        fake_clock["t"] = 1450.0
+        engine.step()
+        check("再次触发手动覆盖暂停", engine.manual_override_paused is True)
+        engine.resume_auto_switch()
+        fake_clock["t"] = 1451.0
+        engine.step()
+        check("手动点击恢复后清除暂停标记", engine.manual_override_paused is False)
+
+        # 暂停 30 分钟
+        engine.pause_for(1800)
+        check("暂停 30 分钟后 timed_pause_remaining > 1700", engine.get_state()["timed_pause_remaining"] > 1700)
+        engine.resume_auto_switch()
+
+        # 提醒规则：上升沿触发 + 冷却 + VRChat 未运行拦截
+        engine._reminder_state.clear()
+        events.clear()
+        sounds.clear()
+        fake_clock["t"] = 1600.0  # 距上次说话(1318s) = 282s >= 60s
+        engine.step()
+        rem_events = [e for e in events if e.get("type") == "presence_reminder"]
+        check("提醒规则首次满足条件触发一次", len(rem_events) == 1)
+        check("提醒触发时播放提示音", len(sounds) == 1)
+
+        # 条件持续满足时不重复触发
+        events.clear()
+        fake_clock["t"] = 1610.0
+        engine.step()
+        check("条件持续满足不重复触发(上升沿)", not any(e.get("type") == "presence_reminder" for e in events))
+
+        # 开口一次再沉默 65s（但距上次触发仅 75s < 5 分钟冷却）-> 不重复触发
+        osc.handle_osc_message(PARAM_VOICE, 0.3)
+        fake_clock["t"] = 1612.0
+        osc.handle_osc_message(PARAM_VOICE, 0.0)
+        engine.step()  # 跌回未满足
+        fake_clock["t"] = 1680.0
+        engine.step()
+        check("冷却期(5分钟)内不重复触发提醒", not any(e.get("type") == "presence_reminder" for e in events))
+
+        # 过冷却期（1600 + 301 = 1901s）后再开口->沉默 -> 再次触发
+        osc.handle_osc_message(PARAM_VOICE, 0.3)
+        fake_clock["t"] = 1900.0
+        osc.handle_osc_message(PARAM_VOICE, 0.0)
+        engine.step()
+        fake_clock["t"] = 1965.0
+        engine.step()
+        check("冷却期过后再次满足条件触发提醒", any(e.get("type") == "presence_reminder" for e in events))
+
+        # VRChat 未运行时不触发提醒也不改状态
+        events.clear()
+        fake_vrc["running"] = False
+        fake_clock["t"] = 2500.0
+        engine.step()
+        check("VRChat 未运行时不触发提醒", not any(e.get("type") == "presence_reminder" for e in events))
+        fake_vrc["running"] = True
+
+        # 401 状态暴露
+        api.fail_401 = True
+        fake_clock["t"] = 2700.0
+        engine._poll_remote_status()
+        check("API 401 暴露 cookie_valid=False", engine.cookie_valid is False and "401" in engine.api_error)
+        api.fail_401 = False
+
+        # 6. Matcher 因 presence 好友数条件拉取好友列表，并暴露房间信息
+        cfg.set([], "rules")  # 无 exclude_friends 规则
+        cfg.set([
+            {
+                "id": "s-friend", "name": "有好友在", "enabled": True,
+                "conditions": [{"type": "friends_in_room", "operator": ">=", "value": 1}],
+                "status": "join me", "status_text": "", "overlay_text": "有好友", "hold_seconds": 0, "is_fallback": False,
+            },
+            {"id": "s-fb", "name": "兜底", "enabled": True, "conditions": [], "status": "join me", "status_text": "", "overlay_text": "兜底", "hold_seconds": 0, "is_fallback": True},
+        ], "presence", "status_rules")
+        class FriendAPI:
+            configured = True
+            def get_friends(self):
+                return [{"id": "usr_friend_1", "displayName": "MyFriend"}]
+        matcher2 = Matcher(cfg, cache, api=FriendAPI(), time_fn=lambda: fake_clock["t"])
+        matcher2.handle_log_event({"kind": "world", "location": "wrld_1:99~hidden(usr_x)~region(jp)", "world_id": "wrld_1"})
+        matcher2.handle_log_event({"kind": "world_name", "name": "Test Lounge"})
+        matcher2.handle_log_event({"kind": "join", "user_id": "usr_friend_1", "name": "MyFriend"})
+        matcher2.handle_log_event({"kind": "join", "user_id": "usr_stranger", "name": "Stranger"})
+        matcher2.refresh_friends_if_needed()
+        deadline = time.time() + 5
+        while time.time() < deadline and not matcher2._friends:
+            time.sleep(0.02)
+        rinfo = matcher2.get_presence_room_info()
+        check("启用 friends_in_room 条件时自动加载好友列表", "usr_friend_1" in matcher2._friends)
+        check("房间快照统计人数与好友数正确", rinfo["players_count"] == 2 and rinfo["friends_in_room"] == 1)
+        check("房间快照包含实例位置与世界名", parse_instance_type(rinfo["location"]) == "friends+" and rinfo["world_name"] == "Test Lounge")
+
+        # 7. 状态切换规则导出/导入与去重签名
+        s_def = default_status_rules()
+        r_def = default_reminder_rules()
+        payload = presence_rules_payload(s_def, r_def)
+        s_back, r_back, skipped = load_presence_rules_payload(payload)
+        check("状态切换规则导出→导入往返无损",
+              len(s_back) == len(s_def) and len(r_back) == len(r_def) and skipped == 0)
+        s_copy = dict(s_def[1], id="different-id")
+        check("同内容状态规则签名相同", status_rule_signature(s_def[1]) == status_rule_signature(s_copy))
+        r_copy = dict(r_def[0], id="different-id")
+        check("同内容提醒规则签名相同", reminder_rule_signature(r_def[0]) == reminder_rule_signature(r_copy))
+        bad_payload = {
+            "status_rules": [{"name": "无条件非兜底", "conditions": []}],
+            "reminder_rules": [{"name": "无文字", "conditions": [{"type": "afk"}], "text": ""}],
+        }
+        sb2, rb2, sk2 = load_presence_rules_payload(bad_payload)
+        check("无效状态/提醒规则被跳过", len(sb2) == 0 and len(rb2) == 0 and sk2 == 2)
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def run():
     print("开始自检（不联网、不依赖 VRChat）\n")
     test_log_parsing()
@@ -1263,6 +1631,7 @@ def run():
     test_data_dir_properties()
     test_data_dir_migration()
     test_presence_osc_and_api_status()
+    test_presence_rules_and_engine()
     test_overlay_logic()
     test_rules_import_export()
     test_dark_theme_styles()

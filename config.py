@@ -120,6 +120,8 @@ EXAMPLE_RULES = [
     },
 ]
 
+from presence_rules import default_reminder_rules, default_status_rules
+
 DEFAULT_CONFIG = {
     "cookies": {
         "auth": "",
@@ -141,7 +143,18 @@ DEFAULT_CONFIG = {
     "scan": {
         "debounce_seconds": 3.0,
     },
+    "radar": {
+        "enabled": True,
+    },
     "rules": EXAMPLE_RULES,
+    "presence": {
+        "auto_switch_enabled": False,
+        "reminder_enabled": True,
+        "voice_threshold": 0.05,
+        "min_switch_interval": 60,
+        "status_rules": default_status_rules(),
+        "reminder_rules": default_reminder_rules(),
+    },
     "ui": {
         "always_on_top": True,
         "alpha": 0.9,
@@ -149,8 +162,8 @@ DEFAULT_CONFIG = {
         "overlay_max_rows": 20,
         "overlay_x": -1,
         "overlay_y": -1,
-        "main_w": 760,
-        "main_h": 600,
+        "main_w": 820,
+        "main_h": 640,
     },
     "log_dir": "",
 }

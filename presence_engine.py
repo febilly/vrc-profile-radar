@@ -1,0 +1,602 @@
+"""状态切换与提醒规则引擎（纯逻辑，不依赖 tkinter）。
+
+负责：
+- 每 ~1 秒汇总 OSC、房间、好友、雷达、本地时间上下文并评估状态规则与提醒规则
+- 保持时间（hold_seconds）与高优先级抢占
+- 最短切换间隔（默认 60 秒）
+- 手动覆盖检测（切换前 + 每 ~2 分钟轮询 /auth/user）与自动/手动恢复
+- 暂停 30 分钟、最近 50 次切换历史记录、401/未配置 Cookie 状态暴露
+"""
+from collections import deque
+from datetime import datetime
+import sys
+import threading
+import time
+from typing import Callable, Optional
+
+from presence_osc import is_vrchat_running
+from presence_rules import (
+    EvaluationContext,
+    STATUS_COLORS,
+    STATUS_KEEP,
+    STATUS_SHORT_LABELS,
+    evaluate_condition,
+    format_presence_text,
+    normalize_reminder_rules,
+    normalize_status_rules,
+    parse_instance_type,
+    rules_require_friends,
+)
+from vrchat_api import VRChatAPIError, truncate_status_description
+
+
+def default_play_sound():
+    """Windows 下用内置 winsound 播放轻提示音；其他平台静默跳过。"""
+    if sys.platform == "win32":
+        try:
+            import winsound
+            winsound.MessageBeep(winsound.MB_ICONASTERISK)
+        except Exception:
+            pass
+
+
+class PresenceEngine:
+    """状态切换与提醒引擎。支持注入时钟/进程检测/API/声音函数以便单元测试。"""
+
+    def __init__(
+        self,
+        config,
+        osc,
+        matcher=None,
+        api=None,
+        time_fn: Optional[Callable[[], float]] = None,
+        wall_time_fn: Optional[Callable[[], float]] = None,
+        local_dt_fn: Optional[Callable[[], datetime]] = None,
+        vrc_running_fn: Optional[Callable[[], bool]] = None,
+        sound_fn: Optional[Callable[[], None]] = None,
+        vrc_check_interval: float = 10.0,
+        manual_poll_interval: float = 120.0,
+        eval_interval: float = 1.0,
+        demo_mode: bool = False,
+    ):
+        self.config = config
+        self.osc = osc
+        self.matcher = matcher
+        self.api = api
+        self._time_fn = time_fn or time.monotonic
+        self._wall_time_fn = wall_time_fn or time.time
+        self._local_dt_fn = local_dt_fn or datetime.now
+        self._vrc_running_fn = vrc_running_fn or is_vrchat_running
+        self._sound_fn = sound_fn if sound_fn is not None else default_play_sound
+
+        self.vrc_check_interval = float(vrc_check_interval)
+        self.manual_poll_interval = float(manual_poll_interval)
+        self.eval_interval = float(eval_interval)
+        self.demo_mode = bool(demo_mode)
+
+        self._lock = threading.RLock()
+        self._stop = threading.Event()
+        self._wakeup = threading.Event()
+        self._thread = None
+        self.sinks = []
+
+        # 运行态
+        self.vrc_running = False
+        self._last_vrc_check_at = None
+        self.me_uid = ""
+        self.cookie_valid = None          # None=未测/未知, True=有效, False=失效或未配
+        self.api_error = ""
+
+        # 状态规则保持与切换保护
+        self.active_rule_id = ""
+        self.active_rule_name = ""
+        self.hold_until = 0.0
+        self.effective_status = STATUS_KEEP
+        self.effective_status_text = ""
+        self.effective_overlay_text = ""
+
+        self.last_api_switch_at = None
+        self.last_set_status = None       # (status, statusDescription) 程序上次写入的值
+        self.last_remote_status = None    # (status, statusDescription) 最近一次 /auth/user 读到的值
+        self.manual_override_paused = False
+        self.timed_pause_until = 0.0
+        self._last_manual_poll_at = None
+
+        # 提醒状态：{rule_id: {"was_satisfied": bool, "last_triggered_at": Optional[float]}}
+        self._reminder_state = {}
+        # 切换历史（最多 50 条，最新在前或追加后反转展示）
+        self.history = deque(maxlen=50)
+        # 实时评估明细（供 UI 条件绿/红展示）
+        self._rule_eval = {}              # rule_id -> {"matched": bool, "conds": [(bool, str), ...]}
+        self._last_context = EvaluationContext()
+        self._last_state_sig = None
+
+        # Demo 模式下不修改真实 config 的局部覆盖开关
+        self._demo_auto_switch = None
+        self._demo_min_switch_interval = None
+
+    # ---- 配置读取 ----
+
+    def is_auto_switch_enabled(self) -> bool:
+        if self.demo_mode and self._demo_auto_switch is not None:
+            return bool(self._demo_auto_switch)
+        return bool(self.config.get("presence", "auto_switch_enabled", default=False))
+
+    def is_reminder_enabled(self) -> bool:
+        return bool(self.config.get("presence", "reminder_enabled", default=True))
+
+    def get_voice_threshold(self) -> float:
+        try:
+            return max(0.0, float(self.config.get("presence", "voice_threshold", default=0.05) or 0.05))
+        except (TypeError, ValueError):
+            return 0.05
+
+    def get_min_switch_interval(self) -> float:
+        if self.demo_mode and self._demo_min_switch_interval is not None:
+            return float(self._demo_min_switch_interval)
+        try:
+            return max(0.0, float(self.config.get("presence", "min_switch_interval", default=60) or 60))
+        except (TypeError, ValueError):
+            return 60.0
+
+    def get_status_rules(self):
+        return normalize_status_rules(self.config.get("presence", "status_rules", default=None))
+
+    def get_reminder_rules(self):
+        return normalize_reminder_rules(self.config.get("presence", "reminder_rules", default=None))
+
+    def reload_settings(self):
+        if self.osc is not None:
+            self.osc.set_voice_threshold(self.get_voice_threshold())
+        if self.matcher is not None and hasattr(self.matcher, "refresh_friends_if_needed"):
+            self.matcher.refresh_friends_if_needed()
+        self._wakeup.set()
+
+    def set_api(self, api):
+        with self._lock:
+            self.api = api
+            self.me_uid = ""
+            self.cookie_valid = None
+            self.api_error = ""
+            self.last_remote_status = None
+        self._wakeup.set()
+
+    def set_auto_switch_enabled(self, enabled: bool):
+        if self.demo_mode:
+            self._demo_auto_switch = bool(enabled)
+        else:
+            self.config.set(bool(enabled), "presence", "auto_switch_enabled")
+        with self._lock:
+            if enabled:
+                # 打开总开关时清除遗留状态，避免把旧状态误判为手动覆盖
+                self.last_set_status = None
+                self.manual_override_paused = False
+        self._wakeup.set()
+
+    def pause_for(self, seconds: float = 1800.0):
+        now = self._time_fn()
+        with self._lock:
+            self.timed_pause_until = now + max(1.0, float(seconds))
+            self._append_history(
+                from_status=(self.last_remote_status or ("", ""))[0],
+                from_desc=(self.last_remote_status or ("", ""))[1],
+                to_status="-",
+                to_desc="",
+                rule_name="-",
+                reason="手动暂停自动切换 %d 分钟" % max(1, round(seconds / 60)),
+            )
+        self._emit_state(force=True)
+
+    def resume_auto_switch(self):
+        with self._lock:
+            self.manual_override_paused = False
+            self.timed_pause_until = 0.0
+            self.last_set_status = None
+            self._append_history(
+                from_status=(self.last_remote_status or ("", ""))[0],
+                from_desc=(self.last_remote_status or ("", ""))[1],
+                to_status="-",
+                to_desc="",
+                rule_name="-",
+                reason="手动恢复自动切换",
+            )
+        self._wakeup.set()
+        self._emit_state(force=True)
+
+    def clear_history(self):
+        with self._lock:
+            self.history.clear()
+
+    def get_history(self):
+        with self._lock:
+            return list(self.history)
+
+    # ---- 生命周期 ----
+
+    def start(self):
+        with self._lock:
+            if self._thread and self._thread.is_alive():
+                return
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._loop, daemon=True, name="PresenceEngine")
+            self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        self._wakeup.set()
+
+    def _loop(self):
+        while not self._stop.is_set():
+            try:
+                self.step()
+            except Exception:
+                pass
+            self._wakeup.wait(self.eval_interval)
+            self._wakeup.clear()
+
+    # ---- 核心评估步 ----
+
+    def _refresh_vrc_running(self, now: float):
+        if self._last_vrc_check_at is None or (now - self._last_vrc_check_at >= self.vrc_check_interval):
+            self._last_vrc_check_at = now
+            running = bool(self._vrc_running_fn())
+            if self.vrc_running and not running and self.osc is not None:
+                self.osc.clear_vrc_session()
+            self.vrc_running = running
+
+    def _build_context(self, now: float) -> EvaluationContext:
+        osc_snap = self.osc.get_snapshot(now=now, vrc_running=self.vrc_running) if self.osc is not None else {}
+        room = self.matcher.get_presence_room_info() if (self.matcher and hasattr(self.matcher, "get_presence_room_info")) else {}
+
+        entered_at = room.get("room_entered_at")
+        in_room = bool(room.get("in_room", False))
+        room_dur_min = max(0.0, (now - entered_at) / 60.0) if (in_room and entered_at is not None) else 0.0
+
+        dt = self._local_dt_fn()
+        recent_fn = self.osc.speech.recent_speech_seconds if (self.osc is not None and hasattr(self.osc, "speech")) else (lambda _m: 0.0)
+
+        return EvaluationContext(
+            idle_seconds=float(osc_snap.get("idle_seconds", 0.0)),
+            recent_speech_fn=recent_fn,
+            afk=osc_snap.get("afk"),
+            mute_self=osc_snap.get("mute_self"),
+            osc_online=bool(osc_snap.get("osc_online", False)),
+            players_count=int(room.get("players_count", 0)),
+            instance_type=parse_instance_type(room.get("location", "")),
+            world_name=str(room.get("world_name", "") or ""),
+            in_room=in_room,
+            room_duration_minutes=room_dur_min,
+            friends_in_room=int(room.get("friends_in_room", 0)),
+            room_user_ids=set(room.get("room_user_ids") or set()),
+            room_user_names=dict(room.get("room_user_names") or {}),
+            radar_matched_total=int(room.get("radar_matched_total", 0)),
+            radar_matched_by_rule=dict(room.get("radar_matched_by_rule") or {}),
+            radar_matched_names=list(room.get("radar_matched_names") or []),
+            local_hour=dt.hour,
+            local_minute=dt.minute,
+            local_weekday=dt.weekday(),
+        )
+
+    def _poll_remote_status(self):
+        """调用 GET /auth/user 获取当前用户 id、status、statusDescription，并更新手动覆盖状态。"""
+        if not self.api or not getattr(self.api, "configured", False):
+            self.cookie_valid = False
+            self.api_error = "未配置 Cookie"
+            return None
+        try:
+            me = self.api.get_me()
+        except VRChatAPIError as exc:
+            if exc.status == 401:
+                self.cookie_valid = False
+                self.api_error = "Cookie 无效或已过期(401)"
+            else:
+                self.api_error = str(exc)
+            return None
+        except Exception as exc:
+            self.api_error = str(exc)
+            return None
+
+        if not isinstance(me, dict):
+            return None
+        self.cookie_valid = True
+        self.api_error = ""
+        if me.get("id"):
+            self.me_uid = me["id"]
+        remote_status = str(me.get("status") or "")
+        remote_desc = str(me.get("statusDescription") or "")
+        remote_pair = (remote_status, remote_desc)
+        self.last_remote_status = remote_pair
+
+        if self.last_set_status is not None:
+            if remote_pair != self.last_set_status:
+                if not self.manual_override_paused:
+                    self.manual_override_paused = True
+                    self._append_history(
+                        from_status=self.last_set_status[0],
+                        from_desc=self.last_set_status[1],
+                        to_status=remote_status,
+                        to_desc=remote_desc,
+                        rule_name="-",
+                        reason="检测到手动改状态，已暂停自动切换",
+                    )
+            else:
+                if self.manual_override_paused:
+                    self.manual_override_paused = False
+                    self._append_history(
+                        from_status=remote_status,
+                        from_desc=remote_desc,
+                        to_status=remote_status,
+                        to_desc=remote_desc,
+                        rule_name="-",
+                        reason="状态与程序一致，自动恢复切换",
+                    )
+        return remote_pair
+
+    def _append_history(self, from_status, from_desc, to_status, to_desc, rule_name, reason):
+        self.history.appendleft({
+            "time": self._wall_time_fn(),
+            "from_status": from_status or "",
+            "from_desc": from_desc or "",
+            "to_status": to_status or "",
+            "to_desc": to_desc or "",
+            "rule": rule_name or "",
+            "reason": reason or "",
+        })
+
+    def step(self):
+        """执行一次完整评估（线程安全，可在测试中手动驱动）。"""
+        now = self._time_fn()
+        triggered_reminders = []
+
+        with self._lock:
+            self._refresh_vrc_running(now)
+            if self.timed_pause_until > 0 and now >= self.timed_pause_until:
+                self.timed_pause_until = 0.0
+
+            ctx = self._build_context(now)
+            self._last_context = ctx
+
+            status_rules = self.get_status_rules()
+            reminder_rules = self.get_reminder_rules()
+
+            # 若启用了需要好友列表的规则，提醒 matcher 按需拉取
+            if self.matcher and hasattr(self.matcher, "refresh_friends_if_needed"):
+                if rules_require_friends(status_rules, reminder_rules):
+                    self.matcher.refresh_friends_if_needed()
+
+            # 1. 评估状态规则（从上到下，命中第一条即停）
+            new_eval = {}
+            matched_idx = None
+            matched_rule = None
+            for idx, rule in enumerate(status_rules):
+                conds = rule.get("conditions") or []
+                cond_res = [evaluate_condition(c, ctx) for c in conds]
+                all_ok = True if rule.get("is_fallback") else all(ok for ok, _ in cond_res)
+                new_eval[rule["id"]] = {"matched": bool(rule.get("enabled", True) and all_ok), "conds": cond_res}
+                if matched_rule is None and rule.get("enabled", True) and all_ok:
+                    matched_idx = idx
+                    matched_rule = rule
+
+            if matched_rule is None:
+                matched_idx = len(status_rules) - 1
+                matched_rule = status_rules[-1]
+
+            # 2. 保持时间与高优先级抢占
+            prev_idx = next((i for i, r in enumerate(status_rules) if r["id"] == self.active_rule_id), None)
+            if prev_idx is not None and status_rules[prev_idx].get("enabled", True) and now < self.hold_until:
+                if matched_idx < prev_idx:
+                    # 严格更靠上的规则抢占
+                    chosen_rule = matched_rule
+                    self.hold_until = now + max(0, int(chosen_rule.get("hold_seconds", 0)))
+                elif matched_idx == prev_idx:
+                    # 本规则仍在命中，刷新保持期
+                    chosen_rule = status_rules[prev_idx]
+                    self.hold_until = max(self.hold_until, now + max(0, int(chosen_rule.get("hold_seconds", 0))))
+                else:
+                    # 保持期内保持原规则，不延长 hold_until
+                    chosen_rule = status_rules[prev_idx]
+            else:
+                chosen_rule = matched_rule
+                self.hold_until = now + max(0, int(chosen_rule.get("hold_seconds", 0)))
+
+            self.active_rule_id = chosen_rule["id"]
+            self.active_rule_name = chosen_rule["name"]
+            self.effective_status = chosen_rule.get("status", STATUS_KEEP)
+            self.effective_status_text = format_presence_text(
+                chosen_rule.get("status_text", ""), ctx, rule_name=chosen_rule["name"]
+            )
+            self.effective_overlay_text = format_presence_text(
+                chosen_rule.get("overlay_text", "") or chosen_rule["name"],
+                ctx,
+                rule_name=chosen_rule["name"],
+            )
+
+            # 3. 评估提醒规则（独立评估，上升沿触发 + 冷却）
+            rem_enabled = self.is_reminder_enabled()
+            for rrule in reminder_rules:
+                rid = rrule["id"]
+                conds = rrule.get("conditions") or []
+                cond_res = [evaluate_condition(c, ctx) for c in conds]
+                all_ok = bool(conds) and all(ok for ok, _ in cond_res)
+                new_eval[rid] = {"matched": bool(rrule.get("enabled", True) and all_ok), "conds": cond_res}
+
+                st = self._reminder_state.setdefault(rid, {"was_satisfied": False, "last_triggered_at": None})
+                if not rem_enabled or not self.vrc_running or not rrule.get("enabled", True):
+                    st["was_satisfied"] = False
+                    continue
+
+                if not st["was_satisfied"] and all_ok:
+                    cooldown_sec = max(0.0, float(rrule.get("cooldown_minutes", 10)) * 60.0)
+                    last_trig = st["last_triggered_at"]
+                    if last_trig is None or (now - last_trig >= cooldown_sec):
+                        st["last_triggered_at"] = now
+                        msg = format_presence_text(
+                            rrule.get("text", ""),
+                            ctx,
+                            rule_name=rrule["name"],
+                            append_radar=bool(rrule.get("append_radar_matches", False)),
+                        )
+                        triggered_reminders.append({
+                            "type": "presence_reminder",
+                            "rule_id": rid,
+                            "rule_name": rrule["name"],
+                            "text": msg,
+                            "play_sound": bool(rrule.get("play_sound", True)),
+                        })
+                st["was_satisfied"] = all_ok
+
+            self._rule_eval = new_eval
+
+            # 4. 自动切换 VRChat 状态（含全局保护）
+            auto_on = self.is_auto_switch_enabled()
+            paused = self.manual_override_paused or (self.timed_pause_until > now)
+            has_api = self.api is not None and bool(getattr(self.api, "configured", False))
+
+            if not has_api:
+                self.cookie_valid = False
+                if auto_on:
+                    self.api_error = "未配置 Cookie"
+            elif self.api_error == "未配置 Cookie":
+                self.api_error = ""
+
+            if auto_on and self.vrc_running and has_api:
+                # 周期性（~2分钟）检查是否手动修改或恢复
+                if (self.last_set_status is not None or self.manual_override_paused) and (
+                    self._last_manual_poll_at is None or (now - self._last_manual_poll_at >= self.manual_poll_interval)
+                ):
+                    self._last_manual_poll_at = now
+                    self._poll_remote_status()
+                    paused = self.manual_override_paused or (self.timed_pause_until > now)
+
+                if not paused and self.effective_status != STATUS_KEEP:
+                    desired_status = self.effective_status
+                    desired_desc = truncate_status_description(self.effective_status_text)
+                    desired_pair = (desired_status, desired_desc)
+
+                    if desired_pair != self.last_set_status:
+                        min_interval = self.get_min_switch_interval()
+                        interval_ok = (self.last_api_switch_at is None) or (now - self.last_api_switch_at >= min_interval)
+                        if interval_ok:
+                            # 切换前必查一次当前 status / statusDescription，防手动覆盖
+                            self._last_manual_poll_at = now
+                            remote_pair = self._poll_remote_status()
+                            if remote_pair is not None and not self.manual_override_paused:
+                                if remote_pair == desired_pair:
+                                    self.last_set_status = desired_pair
+                                else:
+                                    try:
+                                        self.api.update_status(
+                                            self.me_uid,
+                                            status=desired_status,
+                                            status_description=desired_desc,
+                                        )
+                                        self.cookie_valid = True
+                                        self.api_error = ""
+                                        self.last_set_status = desired_pair
+                                        self.last_remote_status = desired_pair
+                                        self.last_api_switch_at = now
+                                        self._append_history(
+                                            from_status=remote_pair[0],
+                                            from_desc=remote_pair[1],
+                                            to_status=desired_status,
+                                            to_desc=desired_desc,
+                                            rule_name=self.active_rule_name,
+                                            reason="规则命中切换",
+                                        )
+                                    except VRChatAPIError as exc:
+                                        if exc.status == 401:
+                                            self.cookie_valid = False
+                                            self.api_error = "Cookie 无效或已过期(401)"
+                                        else:
+                                            self.api_error = str(exc)
+                                        self._append_history(
+                                            from_status=remote_pair[0],
+                                            from_desc=remote_pair[1],
+                                            to_status=desired_status,
+                                            to_desc=desired_desc,
+                                            rule_name=self.active_rule_name,
+                                            reason="切换失败: %s" % exc,
+                                        )
+                                    except Exception as exc:
+                                        self.api_error = str(exc)
+
+        for rem in triggered_reminders:
+            if rem.get("play_sound") and self._sound_fn:
+                try:
+                    self._sound_fn()
+                except Exception:
+                    pass
+            self._emit(rem)
+
+        self._emit_state()
+
+    def get_state(self) -> dict:
+        now = self._time_fn()
+        with self._lock:
+            osc_snap = self.osc.get_snapshot(now=now, vrc_running=self.vrc_running) if self.osc is not None else {}
+            auto_on = self.is_auto_switch_enabled()
+            rem_on = self.is_reminder_enabled()
+            timed_left = max(0.0, self.timed_pause_until - now) if self.timed_pause_until > now else 0.0
+            hold_left = max(0.0, self.hold_until - now) if self.hold_until > now else 0.0
+
+            # 显示用的状态灯颜色
+            display_status = self.effective_status
+            if display_status == STATUS_KEEP and self.last_remote_status:
+                display_status = self.last_remote_status[0] or STATUS_KEEP
+            if self.manual_override_paused or timed_left > 0:
+                dot_color = "#888888"
+            else:
+                dot_color = STATUS_COLORS.get(display_status, "#888888")
+
+            return {
+                "type": "presence_state",
+                "auto_switch_enabled": auto_on,
+                "reminder_enabled": rem_on,
+                "vrc_running": self.vrc_running,
+                "osc": osc_snap,
+                "active_rule_id": self.active_rule_id,
+                "active_rule_name": self.active_rule_name,
+                "hold_remaining": hold_left,
+                "effective_status": self.effective_status,
+                "effective_status_label": STATUS_SHORT_LABELS.get(self.effective_status, self.effective_status),
+                "effective_status_text": self.effective_status_text,
+                "effective_overlay_text": self.effective_overlay_text,
+                "dot_color": dot_color,
+                "manual_override_paused": self.manual_override_paused,
+                "timed_pause_remaining": timed_left,
+                "last_remote_status": self.last_remote_status,
+                "last_set_status": self.last_set_status,
+                "cookie_valid": self.cookie_valid,
+                "api_error": self.api_error,
+                "rule_eval": dict(self._rule_eval),
+                "context": self._last_context,
+            }
+
+    def _emit(self, event: dict):
+        for sink in list(self.sinks):
+            try:
+                sink(event)
+            except Exception:
+                pass
+
+    def _emit_state(self, force=False):
+        st = self.get_state()
+        osc = st.get("osc") or {}
+        sig = (
+            st["auto_switch_enabled"],
+            st["reminder_enabled"],
+            st["vrc_running"],
+            st["active_rule_id"],
+            st["effective_status"],
+            st["effective_overlay_text"],
+            st["dot_color"],
+            st["manual_override_paused"],
+            int(st["timed_pause_remaining"] // 10),
+            st["cookie_valid"],
+            st["api_error"],
+            osc.get("osc_online"),
+            int(osc.get("idle_seconds", 0) // 10),
+        )
+        if force or sig != self._last_state_sig:
+            self._last_state_sig = sig
+            self._emit(st)

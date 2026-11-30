@@ -217,10 +217,23 @@ class Matcher:
                 self._players.clear()
                 self._matches.clear()
                 self._profiles.clear()
-                self.world_name = ""
+                # 不清 world_name：新版日志里 Entering Room（世界名）排在 Joining 之前，
+                # 清掉会丢失刚拿到的世界名；旧世界名已在 left_room 时清掉。
             self._status("进入新实例，正在收集玩家…")
             self._emit_matches()
             self._schedule_scan()
+        elif kind == "left_room":
+            # 离开房间后到 Joining 之间不在任何房间：清空位置与计时，
+            # 避免旧房间的「在房间时长」+ 人数归零误触发「这里只有你」之类的提醒。
+            with self._lock:
+                self.location = ""
+                self.world_name = ""
+                self.room_entered_at = None
+                self._players.clear()
+                self._matches.clear()
+                self._profiles.clear()
+            self._status("正在切换实例…")
+            self._emit_matches()
         elif kind == "world_name":
             with self._lock:
                 self.world_name = ev.get("name", "")

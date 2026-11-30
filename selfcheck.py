@@ -63,6 +63,11 @@ def test_log_parsing():
     ev = parse_line("2024.01.01 12:34:56 Log        -  [Behaviour] Entering Room: VRChat Home")
     check("Entering Room 世界名", ev and ev["kind"] == "world_name" and ev["name"] == "VRChat Home", repr(ev))
 
+    ev = parse_line("2026.11.30 02:29:08 Debug      -  [Behaviour] OnLeftRoom")
+    check("OnLeftRoom 离开房间", ev and ev["kind"] == "left_room", repr(ev))
+    check("OnLeftRoom 堆栈行应忽略",
+          parse_line("  at ABC.OnLeftRoom () [0x00000] in <00000000000000000000000000000000>:0 ") is None)
+
     ev = parse_line('2024.01.01 12:34:56 Log        -  [Player] Initialized PlayerAPI "TestUser" is local')
     check("本地玩家识别", ev and ev["kind"] == "local" and ev["name"] == "TestUser", repr(ev))
 
@@ -1883,6 +1888,25 @@ def test_presence_rules_and_engine():
         check("启用 friends_in_room 条件时自动加载好友列表", "usr_friend_1" in matcher2._friends)
         check("房间快照统计人数与好友数正确", rinfo["players_count"] == 2 and rinfo["friends_in_room"] == 1)
         check("房间快照包含实例位置与世界名", parse_instance_type(rinfo["location"]) == "friends+" and rinfo["world_name"] == "Test Lounge")
+
+        # 切换实例：OnLeftRoom → 各玩家离开 → Entering Room（世界名在前）→ Joining
+        fake_clock["t"] += 600
+        matcher2.handle_log_event({"kind": "left_room"})
+        matcher2.handle_log_event({"kind": "leave", "user_id": "usr_friend_1", "name": "MyFriend"})
+        matcher2.handle_log_event({"kind": "leave", "user_id": "usr_stranger", "name": "Stranger"})
+        rinfo = matcher2.get_presence_room_info()
+        check("OnLeftRoom 后视为不在房间且清空计时",
+              rinfo["in_room"] is False and rinfo["room_entered_at"] is None and rinfo["players_count"] == 0, repr(rinfo))
+        alone_rule = [r for r in default_reminder_rules() if r["id"] == "remind-alone"][0]
+        ctx_switch = EvaluationContext(players_count=0, in_room=False, room_duration_minutes=0.0)
+        check("切换实例途中不触发「这里只有你」提醒",
+              not all(evaluate_condition(c, ctx_switch)[0] for c in alone_rule["conditions"]))
+        matcher2.handle_log_event({"kind": "world_name", "name": "Next World"})
+        matcher2.handle_log_event({"kind": "world", "location": "wrld_2:1~region(jp)", "world_id": "wrld_2"})
+        rinfo = matcher2.get_presence_room_info()
+        check("世界名先于 Joining 出现时保留世界名",
+              rinfo["world_name"] == "Next World" and rinfo["in_room"] is True
+              and rinfo["room_entered_at"] == fake_clock["t"], repr(rinfo))
 
         # 7. 状态切换规则导出/导入与去重签名
         s_def = default_status_rules()

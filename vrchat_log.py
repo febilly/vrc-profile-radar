@@ -25,6 +25,7 @@ JOIN_TAG = "] OnPlayerJoined"
 LEFT_TAG = "] OnPlayerLeft"
 JOINING_TAG = "] Joining "
 ENTERING_TAG = "] Entering Room: "
+LEFT_ROOM_TAG = "] OnLeftRoom"
 
 
 def default_log_dir():
@@ -93,7 +94,7 @@ def parse_line(line):
     """解析一行日志，返回事件 dict 或 None。
 
     事件: join{name,user_id} / leave{name,user_id} / world{location,world_id} /
-          world_name{name} / local{name,user_id}
+          world_name{name} / local{name,user_id} / left_room{}
     """
     m = LINE_RE.match(line)
     if not m:
@@ -128,6 +129,11 @@ def parse_line(line):
             "world_id": world_id_m.group(0),
             "time": ts,
         }
+
+    # 离开当前房间（切换实例/回家/断线）。之后各玩家的 OnPlayerLeft 紧随而来，
+    # 再过一段加载才出现 Joining；中间这段时间不在任何房间里。
+    if rest.rstrip().endswith(LEFT_ROOM_TAG):
+        return {"kind": "left_room", "time": ts}
 
     if ENTERING_TAG in rest:
         idx = rest.rfind(ENTERING_TAG)

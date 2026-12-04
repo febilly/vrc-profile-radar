@@ -114,6 +114,95 @@ def add_tooltip(widget, text):
     widget.bind("<Leave>", leave, add="+")
 
 
+_INDICATOR_SIZE = 16          # 复选框/单选框边长（96DPI 下的像素）
+_IND_FILL = BG_INPUT          # 方框底色
+_IND_LINE = "#5c6068"         # 方框描边
+_IND_LINE_HOVER = "#8a9099"
+_IND_LINE_DISABLED = "#3a3d42"
+_IND_MARK = "#ffffff"         # 勾 / 圆点
+_IND_MARK_DISABLED = "#6b7078"
+
+
+def _indicator_image(kind, checked, line, mark):
+    """画一个复选框（kind="check"）或单选框（kind="radio"）指示器，返回 PIL RGBA 图。
+
+    先按 4 倍尺寸画再缩小，边缘抗锯齿；背景透明，放在任何底色上都不露白边。
+    """
+    from PIL import Image, ImageDraw
+
+    size = max(12, px(_INDICATOR_SIZE))
+    k = 4
+    big = size * k
+    unit = big / 16.0                   # 以 16×16 的设计坐标作图
+    img = Image.new("RGBA", (big, big), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    stroke = max(k, int(round(1.2 * unit)))
+    box = (unit * 0.5, unit * 0.5, big - unit * 0.5 - 1, big - unit * 0.5 - 1)
+    if kind == "radio":
+        d.ellipse(box, fill=_IND_FILL, outline=line, width=stroke)
+        if checked:
+            r = unit * 3.6
+            c = big / 2.0
+            d.ellipse((c - r, c - r, c + r, c + r), fill=mark)
+    else:
+        d.rounded_rectangle(box, radius=unit * 3, fill=_IND_FILL, outline=line, width=stroke)
+        if checked:
+            pts = [(unit * 3.8, unit * 8.4), (unit * 6.8, unit * 11.3), (unit * 12.3, unit * 5.2)]
+            w = int(round(unit * 2.0))
+            d.line(pts, fill=mark, width=w, joint="curve")
+            for x, y in (pts[0], pts[-1]):      # 圆头线端
+                d.ellipse((x - w / 2, y - w / 2, x + w / 2, y + w / 2), fill=mark)
+    img = img.resize((size, size), Image.LANCZOS)
+    out = Image.new("RGBA", (size + px(6), size), (0, 0, 0, 0))   # 右侧透明留白 = 与文字的间距
+    out.paste(img, (0, 0))
+    return out
+
+
+def _install_indicators(root, style):
+    """把 clam 主题自带的小号复选框/单选框换成深色方框 + 白色勾（圆框 + 白点）的图片指示器。"""
+    try:
+        from PIL import ImageTk
+    except Exception:
+        return
+    images = getattr(root, "_indicator_images", None)
+    if images is None:
+        images = {}
+        for kind in ("check", "radio"):
+            for name, checked, line, mark in (
+                ("off", False, _IND_LINE, _IND_MARK),
+                ("off_hover", False, _IND_LINE_HOVER, _IND_MARK),
+                ("off_disabled", False, _IND_LINE_DISABLED, _IND_MARK_DISABLED),
+                ("on", True, _IND_LINE, _IND_MARK),
+                ("on_hover", True, _IND_LINE_HOVER, _IND_MARK),
+                ("on_disabled", True, _IND_LINE_DISABLED, _IND_MARK_DISABLED),
+            ):
+                images[(kind, name)] = ImageTk.PhotoImage(
+                    _indicator_image(kind, checked, line, mark), master=root)
+        root._indicator_images = images   # 保持引用，否则图片会被回收
+
+    for kind, widget in (("check", "Checkbutton"), ("radio", "Radiobutton")):
+        element = "Dark.%s.indicator" % widget
+        if element not in style.element_names():
+            img = lambda n: images[(kind, n)]
+            style.element_create(
+                element, "image", img("off"),
+                ("selected", "disabled", img("on_disabled")),
+                ("disabled", img("off_disabled")),
+                ("selected", "active", img("on_hover")),
+                ("selected", img("on")),
+                ("active", img("off_hover")),
+                sticky="w",
+            )
+        style.layout("T" + widget, [
+            ("%s.padding" % widget, {"sticky": "nswe", "children": [
+                (element, {"side": "left", "sticky": ""}),
+                ("%s.focus" % widget, {"side": "left", "sticky": "w", "children": [
+                    ("%s.label" % widget, {"sticky": "nswe"}),
+                ]}),
+            ]}),
+        ])
+
+
 def apply_dark_style(root):
     # Tk 原生控件全局后备样式（确保 Combobox 弹出列表、Listbox、Text、Menu 等在 Windows 下不回退到默认白色）
     for pattern, value in [
@@ -243,9 +332,12 @@ def apply_dark_style(root):
               lightcolor=[("focus", ACCENT)])
 
     style.configure("TCheckbutton", background=BG, foreground=FG, focuscolor=BG)
-    style.map("TCheckbutton", background=[("active", BG)])
+    style.map("TCheckbutton", background=[("active", BG)],
+              foreground=[("disabled", FG_DIM)])
     style.configure("TRadiobutton", background=BG, foreground=FG, focuscolor=BG)
-    style.map("TRadiobutton", background=[("active", BG)])
+    style.map("TRadiobutton", background=[("active", BG)],
+              foreground=[("disabled", FG_DIM)])
+    _install_indicators(root, style)
 
     style.configure("Treeview", background=BG_ALT, fieldbackground=BG_ALT,
                     foreground=FG, borderwidth=0, rowheight=px(26))

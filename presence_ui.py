@@ -402,7 +402,7 @@ class ConditionListEditor(ttk.Frame):
                     self._emit_change(immediate=True)
 
                 ttk.Checkbutton(parent, text=d_name.replace("周", ""), variable=dv,
-                                command=on_day).pack(side="left", padx=1)
+                                command=on_day).pack(side="left", padx=(0, 8))
 
         else:
             self._lbl(parent, summarize_condition(cond)).pack(side="left")

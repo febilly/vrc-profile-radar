@@ -843,7 +843,7 @@ class RuleEditor(ttk.Frame):
                 var = tk.BooleanVar(value=field_name in (rule.get("fields") or ["bio"]))
                 field_vars[field_name] = var
                 ttk.Checkbutton(fields_box, text=FIELD_LABELS[field_name], variable=var,
-                                command=lambda: flush_now()).pack(side="left")
+                                command=lambda: flush_now()).pack(side="left", padx=(0, 12))
             row += 1
 
         plugin_field_vars = {}

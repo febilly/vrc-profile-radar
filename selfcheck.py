@@ -2098,7 +2098,7 @@ def test_presence_ui_overlay_and_demo():
         win.presence_tab.refresh_live()
         root.update()
         check("实时状态面板显示当前命中规则", "聊天中" in win.presence_tab.live_rule_lbl.cget("text"))
-        check("实时状态面板显示 OSC 在线", "OSC: 在线" in win.presence_tab.live_sys_lbl.cget("text"))
+        check("实时状态面板显示 OSC 在线", "OSC: 在线" in win.presence_tab.live_detail_text())
         check("无警告时 live_api_warn_lbl 为空", win.presence_tab.live_api_warn_lbl.cget("text") == "")
         cond_lbl = win.presence_tab._status_cond_editor._row_widgets[0]["status_lbl"]
         check("命中条件实时显示绿色 ✓", cond_lbl.cget("text").startswith("✓") and cond_lbl.cget("fg") == theme.OK)
@@ -2180,7 +2180,7 @@ def test_presence_ui_overlay_and_demo():
               ov.presence_label.cget("text") == "⚠ 收不到 VRChat 的 Voice（检查 OSC）",
               ov.presence_label.cget("text"))
         check("未收到 Voice 时状态切换页显示未收到 Voice 与告警",
-              "未收到 Voice" in win.presence_tab.live_speech_lbl.cget("text")
+              "未收到 Voice" in win.presence_tab.live_detail_text()
               and "收不到 VRChat 的 Voice" in win.presence_tab.live_api_warn_lbl.cget("text"))
 
         # Demo FakeAPI.update_status & setup_presence 不修改真实配置（且默认规则关闭 append_radar_matches）

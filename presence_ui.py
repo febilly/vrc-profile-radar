@@ -445,74 +445,110 @@ class PresenceTab(ttk.Frame):
     # =====================================================================
 
     def _build_live_panel(self):
-        box = ttk.Labelframe(self, text="实时状态与总开关", padding=8)
-        box.pack(fill="x", pady=(0, 6))
+        """顶部实时面板：一眼看当前状态；连接细节收进悬停提示，有问题时才显示警告。"""
+        box = ttk.Frame(self, padding=(4, 2, 4, 6))
+        box.pack(fill="x")
 
-        # 第 1 行：状态灯 + 当前规则 + 快捷暂停/恢复
+        # 第 1 行：状态灯 + 目标状态（大字）+ 命中规则（小字）；右侧暂停/恢复 + 更多菜单
         row0 = ttk.Frame(box)
         row0.pack(fill="x")
-        dot_sz = theme.px(10)
+        dot_sz = theme.px(12)
         self._dot_size = dot_sz
         self.live_dot = tk.Canvas(row0, width=dot_sz, height=dot_sz, bg=BG, highlightthickness=0)
-        self.live_dot.pack(side="left", padx=(0, 6))
+        self.live_dot.pack(side="left", padx=(0, 8))
         self._draw_dot("#888888")
+        self.live_status_lbl = ttk.Label(row0, text="初始化中…", style="Head.TLabel",
+                                         font=(theme.FONT, 13, "bold"))
+        self.live_status_lbl.pack(side="left")
+        self.live_rule_lbl = ttk.Label(row0, text="", style="Dim.TLabel")
+        self.live_rule_lbl.pack(side="left", padx=(10, 0))
 
-        self.live_rule_lbl = ttk.Label(row0, text="当前命中：初始化中…", style="Head.TLabel")
-        self.live_rule_lbl.pack(side="left")
+        more_btn = ttk.Button(row0, text="⋯", style="Tool.TButton", width=3,
+                              command=lambda: self._more_menu.tk_popup(
+                                  more_btn.winfo_rootx(), more_btn.winfo_rooty() + more_btn.winfo_height()))
+        more_btn.pack(side="right")
+        theme.add_tooltip(more_btn, "导入 / 导出状态切换规则")
+        self._more_menu = tk.Menu(self, tearoff=0, bg=BG_CARD, fg=FG,
+                                  activebackground="#34435c", activeforeground=FG, bd=0)
+        self._more_menu.add_command(label="导出规则…", command=self._export_presence_rules)
+        self._more_menu.add_command(label="导入规则…", command=self._import_presence_rules)
+        # 暂停/恢复合并成一个按钮：暂停中显示「恢复」，否则显示「暂停 30 分钟」
+        self.pause_btn = ttk.Button(row0, text="暂停 30 分钟", style="Tool.TButton", width=14,
+                                    command=self._on_pause_toggle)
+        self.pause_btn.pack(side="right", padx=(0, 6))
 
-        self.pause_btn = _btn(row0, "暂停 30 分钟", self._on_pause_btn)
-        self.pause_btn.pack(side="right")
-        self.resume_btn = _btn(row0, "恢复自动切换", self._on_resume_btn, style="Accent.TButton")
-        self.resume_btn.pack(side="right", padx=(0, 6))
-
-        # 第 2 行：说话、OSC、VRChat、API/Cookie 实时数据
+        # 第 2 行：连接状态小圆点（悬停看详细数值）+ 仅在有问题时出现的警告
         row1 = ttk.Frame(box)
-        row1.pack(fill="x", pady=(5, 4))
-        self.live_speech_lbl = ttk.Label(row1, text="说话空闲: - · Voice: 0.00 · MuteSelf: - · AFK: -")
-        self.live_speech_lbl.pack(side="left")
-        self.live_sys_lbl = ttk.Label(row1, text="VRChat: - · OSC: - · API: -", style="Dim.TLabel")
-        self.live_sys_lbl.pack(side="right")
+        row1.pack(fill="x", pady=(6, 6))
+        self._pills = {}
+        for key in ("vrc", "osc", "voice", "cookie"):
+            pill = ttk.Frame(row1)
+            pill.pack(side="left", padx=(0, 14))
+            c = tk.Canvas(pill, width=theme.px(8), height=theme.px(8), bg=BG, highlightthickness=0)
+            c.pack(side="left", padx=(0, 4))
+            lbl = ttk.Label(pill, text="", style="Dim.TLabel")
+            lbl.pack(side="left")
+            self._pills[key] = (c, lbl)
+            for w in (pill, c, lbl):
+                theme.add_tooltip(w, lambda: self._live_detail)
+        self._live_detail = ""
+        self.live_api_warn_lbl = ttk.Label(row1, text="", foreground=WARN)
+        self.live_api_warn_lbl.pack(side="left", padx=(6, 0))
 
-        row1b = ttk.Frame(box)
-        row1b.pack(fill="x", pady=(0, 4))
-        self.live_osc_detail_lbl = ttk.Label(row1b, text="参数最后收到：Voice - · MuteSelf - · AFK -", style="Dim.TLabel")
-        self.live_osc_detail_lbl.pack(side="left")
-        self.live_api_warn_lbl = ttk.Label(row1b, text="", foreground=WARN)
-        self.live_api_warn_lbl.pack(side="right")
-
-        # 第 3 行：全局开关、阈值、切换间隔、规则导入导出
+        # 第 3 行：总开关与两个全局参数
         row2 = ttk.Frame(box)
         row2.pack(fill="x")
-
         self.auto_switch_var = tk.BooleanVar(value=self.engine.is_auto_switch_enabled())
-        ttk.Checkbutton(
-            row2, text="自动切换状态（默认关闭）",
-            variable=self.auto_switch_var, command=self._on_auto_switch_toggle,
-        ).pack(side="left")
-
+        ttk.Checkbutton(row2, text="自动切换状态", variable=self.auto_switch_var,
+                        command=self._on_auto_switch_toggle).pack(side="left")
         self.reminder_var = tk.BooleanVar(value=self.engine.is_reminder_enabled())
-        ttk.Checkbutton(
-            row2, text="启用提醒",
-            variable=self.reminder_var, command=self._on_reminder_toggle,
-        ).pack(side="left", padx=(10, 0))
+        ttk.Checkbutton(row2, text="提醒", variable=self.reminder_var,
+                        command=self._on_reminder_toggle).pack(side="left", padx=(14, 0))
 
-        ttk.Label(row2, text="Voice阈值", style="Dim.TLabel").pack(side="left", padx=(14, 3))
-        self.threshold_var = tk.StringVar(value=str(self.config.get("presence", "voice_threshold", default=0.05)))
-        ttk.Entry(row2, textvariable=self.threshold_var, width=5).pack(side="left")
-        self.threshold_var.trace_add("write", lambda *_: self._on_global_num())
-
-        ttk.Label(row2, text="切换间隔(秒)", style="Dim.TLabel").pack(side="left", padx=(10, 3))
         self.interval_var = tk.StringVar(value=str(self.config.get("presence", "min_switch_interval", default=60)))
-        ttk.Entry(row2, textvariable=self.interval_var, width=5).pack(side="left")
+        ttk.Label(row2, text="秒", style="Dim.TLabel").pack(side="right", padx=(3, 0))
+        iv_entry = ttk.Entry(row2, textvariable=self.interval_var, width=5)
+        iv_entry.pack(side="right")
+        iv_lbl = ttk.Label(row2, text="切换间隔", style="Dim.TLabel")
+        iv_lbl.pack(side="right", padx=(16, 4))
         self.interval_var.trace_add("write", lambda *_: self._on_global_num())
+        for w in (iv_entry, iv_lbl):
+            theme.add_tooltip(w, "两次自动切换之间至少间隔多少秒，避免状态来回跳")
 
-        _btn(row2, "导入规则", self._import_presence_rules).pack(side="right")
-        _btn(row2, "导出规则", self._export_presence_rules).pack(side="right", padx=(0, 6))
+        self.threshold_var = tk.StringVar(value=str(self.config.get("presence", "voice_threshold", default=0.05)))
+        th_entry = ttk.Entry(row2, textvariable=self.threshold_var, width=5)
+        th_entry.pack(side="right")
+        th_lbl = ttk.Label(row2, text="说话阈值", style="Dim.TLabel")
+        th_lbl.pack(side="right", padx=(0, 4))
+        self.threshold_var.trace_add("write", lambda *_: self._on_global_num())
+        for w in (th_entry, th_lbl):
+            theme.add_tooltip(w, "OSC 参数 Voice 超过这个值（0~1）才算在说话")
+
+        ttk.Separator(self).pack(fill="x", pady=(0, 6))
 
     def _draw_dot(self, color):
         self.live_dot.delete("all")
         d = self._dot_size - 1
         self.live_dot.create_oval(0, 0, d, d, fill=color, outline="")
+
+    def _set_pill(self, key, text, color):
+        c, lbl = self._pills[key]
+        c.delete("all")
+        d = theme.px(8) - 1
+        c.create_oval(0, 0, d, d, fill=color, outline="")
+        lbl.config(text=text)
+
+    def live_detail_text(self):
+        """连接状态的详细数值（悬停提示里显示的内容）。"""
+        return self._live_detail
+
+    def _on_pause_toggle(self):
+        st = self.engine.get_state()
+        if st["manual_override_paused"] or st["timed_pause_remaining"] > 0:
+            self.engine.resume_auto_switch()
+        else:
+            self.engine.pause_for(1800)
+        self.refresh_live()
 
     def _on_auto_switch_toggle(self):
         self.engine.set_auto_switch_enabled(bool(self.auto_switch_var.get()))
@@ -535,12 +571,6 @@ class PresenceTab(ttk.Frame):
         except ValueError:
             pass
         self.engine.reload_settings()
-
-    def _on_pause_btn(self):
-        self.engine.pause_for(1800)
-
-    def _on_resume_btn(self):
-        self.engine.resume_auto_switch()
 
     # =====================================================================
     # 三个子标签页：状态规则 / 提醒规则 / 切换记录
@@ -584,7 +614,9 @@ class PresenceTab(ttk.Frame):
         _btn(bar, "删除", self._del_status_rule).pack(side="left", padx=(4, 0))
         _btn(bar, "上移", lambda: self._move_status_rule(-1)).pack(side="left", padx=(10, 0))
         _btn(bar, "下移", lambda: self._move_status_rule(1)).pack(side="left", padx=(4, 0))
-        ttk.Label(bar, text="从上到下匹配，命中第一条即停；最后一条永远兜底", style="Dim.TLabel").pack(side="right")
+        order_tip = ttk.Label(bar, text="ⓘ 匹配顺序", style="Dim.TLabel", cursor="question_arrow")
+        order_tip.pack(side="right")
+        theme.add_tooltip(order_tip, "从上到下匹配，命中第一条即停；\n最后一条是兜底，总会命中")
 
         cols = ("active", "enabled", "name", "status", "hold", "summary")
         self.status_tree = ttk.Treeview(self.status_rules_frame, columns=cols, show="headings", height=4, selectmode="browse")
@@ -1250,56 +1282,61 @@ class PresenceTab(ttk.Frame):
         finally:
             self._loading_globals = False
 
-        # 状态灯与当前命中规则
+        # 状态灯 + 目标状态 + 命中规则
         self._draw_dot(st["dot_color"])
-        hold_str = " · 保持剩余 %ds" % round(st["hold_remaining"]) if st["hold_remaining"] > 0 else ""
-        auto_tag = "" if st["auto_switch_enabled"] else "（自动切换未开启）"
-        self.live_rule_lbl.config(
-            text="当前命中：%s → %s%s %s" % (
-                st["active_rule_name"] or "-",
-                st["effective_status_label"],
-                hold_str,
-                auto_tag,
-            )
+        self.live_status_lbl.config(text=st["effective_status_label"] or "-")
+        rule_bits = ["命中「%s」" % (st["active_rule_name"] or "-")]
+        if st["hold_remaining"] > 0:
+            rule_bits.append("保持剩余 %ds" % round(st["hold_remaining"]))
+        if not st["auto_switch_enabled"]:
+            rule_bits.append("自动切换未开启，仅预览")
+        self.live_rule_lbl.config(text=" · ".join(rule_bits))
+
+        # 暂停/恢复按钮：自动切换关闭时无意义，置灰
+        paused = st["manual_override_paused"] or st["timed_pause_remaining"] > 0
+        self.pause_btn.configure(
+            text="恢复自动切换" if paused else "暂停 30 分钟",
+            style="Accent.TButton" if paused else "Tool.TButton",
+            state="normal" if (paused or st["auto_switch_enabled"]) else "disabled",
         )
 
-        # 暂停/恢复按钮态
-        paused = st["manual_override_paused"] or st["timed_pause_remaining"] > 0
-        if paused:
-            self.resume_btn.configure(state="normal")
+        # 连接状态小圆点
+        gray = "#5c6066"
+        vrc_on = st["vrc_running"]
+        self._set_pill("vrc", "VRChat", OK if vrc_on else gray)
+        if not vrc_on:
+            osc_str, osc_color = "等待游戏", gray
+        elif osc.get("osc_online"):
+            osc_str, osc_color = "在线(%s)" % _fmt_age(osc.get("last_message_age")), OK
         else:
-            self.resume_btn.configure(state="disabled")
+            osc_str, osc_color = "未收到消息", WARN
+        self._set_pill("osc", "OSC", osc_color)
+        if osc.get("is_speaking"):
+            self._set_pill("voice", "正在说话", OK)
+        elif osc.get("voice_received"):
+            self._set_pill("voice", "已沉默 %s" % _fmt_duration(osc.get("idle_seconds", 0)), OK)
+        else:
+            self._set_pill("voice", "说话检测", WARN if vrc_on else gray)
+        cookie = st["cookie_valid"]
+        self._set_pill("cookie", "Cookie", OK if cookie is True else (gray if cookie is None else WARN))
 
-        # 说话与 OSC 遥测
         mute_val = osc.get("mute_self")
         afk_val = osc.get("afk")
         mute_str = "未知" if mute_val is None else ("是" if mute_val else "否")
         afk_str = "未知" if afk_val is None else ("是" if afk_val else "否")
         idle_disp = _fmt_duration(osc.get("idle_seconds", 0)) if osc.get("voice_received") else "未收到 Voice"
-        speaking_tag = " [正在说话]" if osc.get("is_speaking") else ""
-        self.live_speech_lbl.config(
-            text="说话空闲: %s%s · Voice: %.2f · MuteSelf: %s · AFK: %s"
-            % (idle_disp, speaking_tag,
-               float(osc.get("voice", 0.0)), mute_str, afk_str)
-        )
-
-        vrc_str = "运行中" if st["vrc_running"] else "未运行"
-        if not st["vrc_running"]:
-            osc_str = "等待游戏"
-        elif osc.get("osc_online"):
-            osc_str = "在线(%s)" % _fmt_age(osc.get("last_message_age"))
-        else:
-            osc_str = "未收到消息"
-        api_str = "正常" if st["cookie_valid"] is True else ("未知" if st["cookie_valid"] is None else "未就绪")
-        self.live_sys_lbl.config(text="VRChat: %s · OSC: %s · Cookie: %s" % (vrc_str, osc_str, api_str))
-
+        api_str = "正常" if cookie is True else ("未知" if cookie is None else "未就绪")
         ages = osc.get("param_ages") or {}
-        self.live_osc_detail_lbl.config(
-            text="参数最后收到：Voice %s · MuteSelf %s · AFK %s"
-            % (_fmt_age(ages.get("Voice")), _fmt_age(ages.get("MuteSelf")), _fmt_age(ages.get("AFK")))
-        )
+        self._live_detail = "\n".join([
+            "VRChat: %s · OSC: %s · Cookie: %s" % ("运行中" if vrc_on else "未运行", osc_str, api_str),
+            "说话空闲: %s%s · Voice: %.2f" % (idle_disp, " [正在说话]" if osc.get("is_speaking") else "",
+                                           float(osc.get("voice", 0.0))),
+            "MuteSelf: %s · AFK: %s" % (mute_str, afk_str),
+            "参数最后收到：Voice %s · MuteSelf %s · AFK %s"
+            % (_fmt_age(ages.get("Voice")), _fmt_age(ages.get("MuteSelf")), _fmt_age(ages.get("AFK"))),
+        ])
 
-        # 警告优先展示：手动暂停 > 定时暂停 > OSC 失联 > 未收到 Voice > Cookie/API 错误
+        # 警告只在有问题时出现：手动暂停 > 定时暂停 > OSC 失联 > 未收到 Voice > Cookie/API 错误
         if st["manual_override_paused"]:
             self.live_api_warn_lbl.config(text="⏸ 检测到手动改状态，已暂停自动切换", foreground=WARN)
         elif st["timed_pause_remaining"] > 0:

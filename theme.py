@@ -85,7 +85,7 @@ def chip_color(name):
 
 
 def add_tooltip(widget, text):
-    """悬停提示（不占布局空间）。"""
+    """悬停提示（不占布局空间）。text 可以是返回字符串的函数，悬停时才取值（用于实时数据）。"""
     if not text:
         return
     tip = {"win": None}
@@ -93,12 +93,15 @@ def add_tooltip(widget, text):
     def enter(_):
         if tip["win"]:
             return
+        shown = text() if callable(text) else text
+        if not shown:
+            return
         x = widget.winfo_rootx() + 10
         y = widget.winfo_rooty() + widget.winfo_height() + 2
         tw = tk.Toplevel(widget)
         tw.wm_overrideredirect(True)
         tw.wm_geometry("+%d+%d" % (x, y))
-        tk.Label(tw, text=text, background="#0f1011", foreground="#e6e7ea",
+        tk.Label(tw, text=shown, background="#0f1011", foreground="#e6e7ea",
                  relief="flat", font=(FONT, 8), justify="left", padx=6, pady=3).pack()
         tip["win"] = tw
 

@@ -116,6 +116,49 @@ def test_rules():
         {"name": "c", "type": "keyword", "keywords": ["x"]}).color == "")
 
 
+    # 悬浮窗标签显示内容
+    from overlay import chip_text
+    check("显示方式默认是规则名称", Rule.from_dict({"name": "c", "type": "keyword"}).display == "name")
+    check("非法显示方式回退为规则名称",
+          Rule.from_dict({"name": "c", "type": "keyword", "display": "bogus"}).display == "name")
+    check("显示方式随 to_dict 保存",
+          Rule.from_dict({"name": "c", "type": "regex", "display": "hits"}).to_dict()["display"] == "hits")
+    kw = {"name": "语言", "type": "keyword", "keywords": ["日语", "VRCHAT", "没有"]}
+    hits = rules_mod.display_hits(Rule.from_dict(kw), profile)
+    check("关键词标签命中词", hits == ["日语", "VRCHAT"], repr(hits))
+    check("名称模式标签为规则名", rules_mod.chip_label(Rule.from_dict(kw), hits=hits) == "语言")
+    check("命中词模式标签", rules_mod.chip_label(
+        Rule.from_dict(dict(kw, display="hits")), hits=hits) == "日语、VRCHAT")
+    check("名称+命中词模式标签", rules_mod.chip_label(
+        Rule.from_dict(dict(kw, display="name_hits")), hits=hits) == "语言：日语、VRCHAT")
+    check("命中词超过 3 个折叠为 +N",
+          rules_mod.format_hits(["a", "b", "c", "d", "e"]) == "a、b、c +2")
+    check("字数预算不够时提前折叠且 +N 不被截断",
+          rules_mod.format_hits(["日语", "日本語", "Japanese", "英语"]) == "日语、日本語 +2",
+          repr(rules_mod.format_hits(["日语", "日本語", "Japanese", "英语"])))
+    lbl = rules_mod.chip_label(Rule.from_dict({"name": "社交账号", "type": "regex", "display": "name_hits"}),
+                               hits=["alice_vrc", "alice_alt"])
+    check("名称+命中词超长时 +N 仍完整", lbl.endswith("+1") and len(lbl) <= rules_mod.LABEL_MAX_CHARS, repr(lbl))
+    check("无命中词时回退规则名", rules_mod.chip_label(
+        Rule.from_dict(dict(kw, display="hits")), hits=[]) == "语言")
+    rx = Rule.from_dict({"name": "语", "type": "regex", "pattern": r"(日|英)语", "display": "hits"})
+    p2 = {"bio": "会日语和英语，日语更好"}
+    check("正则返回全部不同匹配", rules_mod.match_regex(rx, p2) == ["日语", "英语"],
+          repr(rules_mod.match_regex(rx, p2)))
+    check("正则含捕获组时标签取第 1 组", rules_mod.display_hits(rx, p2) == ["日", "英"],
+          repr(rules_mod.display_hits(rx, p2)))
+    rx_empty = Rule.from_dict({"name": "e", "type": "regex", "pattern": r"z*"})
+    check("仅匹配空串的正则仍算命中", rules_mod.match_regex(rx_empty, {"bio": "abc"}) == [""])
+    llm = Rule.from_dict({"name": "猫", "type": "llm", "prompt": "x", "display": "hits"})
+    check("AI 规则命中词模式显示理由", rules_mod.chip_label(llm, reason="简介说喜欢猫") == "简介说喜欢猫")
+    check("AI 规则显示方式不影响缓存键", rules_mod.rule_hash(llm) == rules_mod.rule_hash(
+        Rule.from_dict({"name": "猫", "type": "llm", "prompt": "x"})))
+    check("悬浮窗标签用 label", chip_text({"name": "语言", "label": "日语、VRCHAT"}) == "日语、VRCHAT")
+    check("悬浮窗标签无 label 用名称", chip_text({"name": "语言"}) == "语言")
+    check("悬浮窗自定义标签按 16 字截断",
+          chip_text({"name": "n", "label": "一" * 20}) == "一" * 16 + "…")
+
+
 def test_trust_levels():
     print("== 信任等级（VRCX 映射） ==")
     name, color, sort = user_trust([])
@@ -597,6 +640,26 @@ def test_overlay_logic():
     check("第一列为 20 项", len(columns[0]) == 20)
     check("第二列为 20 项", len(columns[1]) == 20)
     check("第三列为 5 项", len(columns[2]) == 5)
+
+    # 多行标签布局与按实际行数分列
+    from overlay import chip_layout, split_columns, chip_lines_setting
+    check("单行：3 个以内不折叠", chip_layout(3, 1) == ([3], 0))
+    check("单行：5 个折叠 +2", chip_layout(5, 1) == ([3], 2))
+    check("两行：5 个分 3+2 不折叠", chip_layout(5, 2) == ([3, 2], 0))
+    check("两行：8 个分 3+3 折叠 +2", chip_layout(8, 2) == ([3, 3], 2))
+    check("标签少时不额外占行", chip_layout(2, 3) == ([2], 0))
+    check("无标签仍占 1 行", chip_layout(0, 2) == ([0], 0))
+    check("按行数分列：一人多行不拆开", split_columns([2, 2, 1, 2], 4) == [[0, 1], [2, 3]])
+    check("按行数分列：单行时与按人数一致",
+          [len(c) for c in split_columns([1] * 45, 20)] == [20, 20, 5])
+    check("单人行数超过列高时自成一列", split_columns([3, 1], 2) == [[0], [1]])
+
+    class _Cfg:
+        def __init__(self, v): self.v = v
+        def get(self, *a, default=None): return self.v
+    check("标签行数默认 1", chip_lines_setting(_Cfg(None)) == 1)
+    check("标签行数上限 3", chip_lines_setting(_Cfg(9)) == 3)
+    check("标签行数非法回退 1", chip_lines_setting(_Cfg("x")) == 1)
 
     # 验证任务栏窗口属性
     import tkinter as tk

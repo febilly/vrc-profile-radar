@@ -14,13 +14,37 @@ from tkinter import ttk, filedialog
 import theme
 from theme import BG, BG_INPUT, BORDER, FG, FG_DIM, OK, ERR, WARN
 from rules import (ALL_FIELDS, KEYWORD, REGEX, LLM, EXCLUDE, MUTUAL, Rule,
-                   OPERATOR_DISPLAY, load_rules_payload, rule_signature, rules_payload)
-from overlay import short_text
+                   OPERATOR_DISPLAY, load_rules_payload, rule_signature, rules_payload,
+                   DISPLAY_NAME, DISPLAY_HITS, DISPLAY_NAME_HITS, DISPLAY_MODES, DISPLAY_TYPES,
+                   chip_label, display_hits)
+from overlay import (short_text, chip_text, chip_lines_setting,
+                     CHIPS_PER_LINE, MAX_CHIP_LINES)
 
 TYPE_LABEL = {KEYWORD: "关键词", REGEX: "正则", LLM: "AI判断",
               EXCLUDE: "排除", MUTUAL: "共同好友"}
 FIELD_LABELS = {"bio": "简介", "bioLinks": "链接", "displayName": "昵称",
                 "pronouns": "代词", "statusDescription": "状态描述", "tags": "标签"}
+
+# 悬浮窗标签显示内容：各规则类型下三个选项的文案、预览占位词与说明
+DISPLAY_OPTIONS = {
+    KEYWORD: (("规则名称", DISPLAY_NAME), ("命中的关键词", DISPLAY_HITS),
+              ("名称 + 关键词", DISPLAY_NAME_HITS)),
+    REGEX: (("规则名称", DISPLAY_NAME), ("匹配到的文字", DISPLAY_HITS),
+            ("名称 + 文字", DISPLAY_NAME_HITS)),
+    LLM: (("规则名称", DISPLAY_NAME), ("AI 判断理由", DISPLAY_HITS),
+          ("名称 + 理由", DISPLAY_NAME_HITS)),
+}
+SEG_ON_BG = "#34435c"   # 分段按钮选中底色（与列表选中色一致）
+DISPLAY_PLACEHOLDER = {KEYWORD: "关键词", REGEX: "匹配文字", LLM: "简介提到喜欢猫"}
+DISPLAY_HINTS = {
+    DISPLAY_NAME: "标签只显示规则名称；悬停标签可看到命中内容。",
+    DISPLAY_HITS: {
+        KEYWORD: "标签直接显示这位玩家命中了哪些关键词（最多列 3 个，其余显示为 +N）；悬停可看到规则名称。",
+        REGEX: "标签直接显示正则匹配到的文字；正则含捕获组时只显示第 1 组。悬停可看到规则名称。",
+        LLM: "标签直接显示 AI 给出的判断理由（约 20 字以内）；悬停可看到规则名称。",
+    },
+    DISPLAY_NAME_HITS: "标签显示「规则名称：命中内容」，信息最全但标签更长。",
+}
 
 # 共同好友规则：界面显示符号 <-> 配置存储的运算符
 OP_DISPLAY_LIST = ["≥", ">", "=", "≤", "<"]
@@ -37,6 +61,37 @@ def btn(parent, text, command, style="Tool.TButton"):
     """带显式宽度的 ttk 按钮：本机 ttk 按钮不给 width 时会取一个与文本无关的固定宽度。"""
     units = sum(2 if ord(c) > 127 else 1 for c in text)
     return ttk.Button(parent, text=text, command=command, style=style, width=units + 2)
+
+
+def segmented(parent, options, var, on_change=None):
+    """分段按钮（多选一）：比 ttk 单选框的选中态更醒目。options: [(文字, 值)]，var 为 StringVar。"""
+    seg = tk.Frame(parent, bg=BORDER, padx=1, pady=1)
+    buttons = []
+
+    def paint():
+        for b, value in buttons:
+            on = var.get() == value
+            b.config(bg=SEG_ON_BG if on else BG_INPUT, fg=FG if on else FG_DIM)
+
+    def choose(value):
+        if var.get() == value:
+            return
+        var.set(value)
+        paint()
+        if on_change:
+            on_change()
+
+    for i, (text, value) in enumerate(options):
+        b = tk.Label(seg, text=text, font=(theme.FONT, 9), cursor="hand2",
+                     padx=theme.px(12), pady=theme.px(3))
+        b.pack(side="left", padx=(0 if i == 0 else 1, 0))
+        b.bind("<Button-1>", lambda e, v=value: choose(v))
+        b.bind("<Enter>", lambda e, w=b, v=value: var.get() != v and w.config(fg=FG))
+        b.bind("<Leave>", lambda e: paint())
+        buttons.append((b, value))
+    paint()
+    seg.repaint = paint
+    return seg
 
 
 def rule_summary(rule):
@@ -823,6 +878,75 @@ class RuleEditor(ttk.Frame):
                 var.trace_add("write", lambda *_: queue())
                 row += 1
 
+        display_var = None
+        update_preview = lambda: None
+        if rule.get("type") in DISPLAY_TYPES:
+            rtype = rule.get("type")
+            ttk.Separator(form).grid(row=row, column=0, columnspan=4, sticky="we", pady=(8, 4))
+            row += 1
+            ttk.Label(form, text="悬浮窗显示").grid(row=row, column=0, sticky="e", padx=(0, 6), pady=4)
+            disp_box = ttk.Frame(form)
+            disp_box.grid(row=row, column=1, columnspan=3, sticky="w", pady=4)
+            mode = rule.get("display") if rule.get("display") in DISPLAY_MODES else DISPLAY_NAME
+            display_var = tk.StringVar(value=mode)
+            segmented(disp_box, DISPLAY_OPTIONS[rtype], display_var,
+                      on_change=lambda: (update_preview(), flush_now())).pack(side="left")
+            row += 1
+
+            # 预览：仿悬浮窗的一行（昵称 + 彩色标签），随名称/颜色/关键词/测试文本实时变化
+            ttk.Label(form, text="预览").grid(row=row, column=0, sticky="ne", padx=(0, 6), pady=4)
+            prev_wrap = ttk.Frame(form)
+            prev_wrap.grid(row=row, column=1, columnspan=3, sticky="we", pady=4)
+            prev_card = tk.Frame(prev_wrap, bg=BG, highlightthickness=1,
+                                 highlightbackground=BORDER, padx=theme.px(8), pady=theme.px(5))
+            prev_card.pack(side="left")
+            tk.Label(prev_card, text="示例玩家", bg=BG, fg=FG,
+                     font=(theme.FONT, 10)).pack(side="left")
+            prev_chip = tk.Label(prev_card, text="", bg=theme.CHIP_BG, fg=FG,
+                                 font=(theme.FONT, 8), padx=5, pady=1)
+            prev_chip.pack(side="left", padx=(5, 0))
+            prev_note = ttk.Label(prev_wrap, text="", style="Dim.TLabel")
+            prev_note.pack(side="left", padx=(10, 0))
+            row += 1
+            disp_hint = ttk.Label(form, text="", style="Dim.TLabel",
+                                  wraplength=theme.px(460), justify="left")
+            disp_hint.grid(row=row, column=1, columnspan=3, sticky="w", pady=(0, 2))
+            row += 1
+
+            def sample_hits():
+                """预览用的命中内容：尽量用真实数据（关键词 / 正则测试文本），否则用占位词。"""
+                if rtype == KEYWORD and keywords:
+                    return list(keywords), "（以当前关键词为例）"
+                if rtype == REGEX and pattern_var is not None and test_var.get():
+                    probe = Rule.from_dict({"type": REGEX, "pattern": pattern_var.get(),
+                                            "fields": ["bio"]})
+                    hits = display_hits(probe, {"bio": test_var.get()})
+                    if hits:
+                        return hits, "（以测试文本的匹配结果为例）"
+                if rtype == REGEX:
+                    return [DISPLAY_PLACEHOLDER[rtype]], "（示意；在「测试文本」里输入一段简介可预览真实效果）"
+                if rtype == KEYWORD:
+                    return [DISPLAY_PLACEHOLDER[rtype]], "（示意；添加关键词后按实际关键词预览）"
+                return [DISPLAY_PLACEHOLDER[rtype]], "（示意，实际为 AI 给出的理由）"
+
+            def update_preview():
+                mode_now = display_var.get()
+                probe = Rule.from_dict({"type": rtype, "name": name_var.get().strip() or rule.get("name", ""),
+                                        "display": mode_now})
+                hits, note = sample_hits() if mode_now != DISPLAY_NAME else ([], "")
+                if rtype == LLM:
+                    label = chip_label(probe, reason=hits[0] if hits else "")
+                else:
+                    label = chip_label(probe, hits=hits)
+                color = color_selected["v"] or theme.chip_color(probe.name)
+                prev_chip.config(text=chip_text({"name": probe.name, "label": label}), fg=color)
+                prev_note.config(text=note)
+                hint = DISPLAY_HINTS[mode_now]
+                disp_hint.config(text=hint[rtype] if isinstance(hint, dict) else hint)
+
+            if rtype == REGEX:
+                test_var.trace_add("write", lambda *_: update_preview())
+
         err_label.grid(row=row, column=0, columnspan=3, sticky="w", pady=(8, 0))
         if rule.get("type") in (KEYWORD, LLM):
             form.rowconfigure(1, weight=1)  # 关键词列表 / AI 提示词占满剩余高度
@@ -839,6 +963,9 @@ class RuleEditor(ttk.Frame):
                 current["name"] = name
             current["enabled"] = bool(enabled_var.get())
             current["color"] = color_selected["v"]
+            if display_var is not None:
+                current["display"] = display_var.get()
+            update_preview()
             if plugin_field_vars:
                 for k, var in plugin_field_vars.items():
                     current[k] = var.get().strip()
@@ -893,9 +1020,10 @@ class RuleEditor(ttk.Frame):
             self._queue_wb(rule_id, writeback)
             self._flush_wb()
 
-        name_var.trace_add("write", lambda *_: queue())
+        name_var.trace_add("write", lambda *_: (update_preview(), queue()))
         if rule.get("type") == REGEX:
             update_test()
+        update_preview()
 
     def _chosen_fields(self, field_vars):
         fields = [f for f in ALL_FIELDS if field_vars[f].get()]
@@ -1390,6 +1518,17 @@ class GeneralSettingsTab(_BaseSettingsTab):
         self.vars[("ui", "overlay_max_rows")].trace_add("write", lambda *_: self._on_max_rows())
         ttk.Label(row_box, text="行（超出后自动分列显示）").pack(side="left", padx=(6, 0))
 
+        ttk.Label(box, text="每人标签行数").grid(row=4, column=0, sticky="e", padx=(0, 8), pady=3)
+        lines_box = ttk.Frame(box)
+        lines_box.grid(row=4, column=1, sticky="w", pady=3)
+        self._chip_lines_var = tk.StringVar(value=str(chip_lines_setting(self.config)))
+        self._chip_lines_seg = segmented(
+            lines_box, [("%d 行" % n, str(n)) for n in range(1, MAX_CHIP_LINES + 1)],
+            self._chip_lines_var, on_change=self._on_chip_lines)
+        self._chip_lines_seg.pack(side="left")
+        ttk.Label(lines_box, text="（每行 %d 个标签，放不下的换行显示，超出行数的折叠为 +N）"
+                  % CHIPS_PER_LINE, style="Dim.TLabel").pack(side="left", padx=(8, 0))
+
     def _data_section(self, page, r):
         box = self._section(page, r, "数据目录与自动备份")
         ttk.Label(box, text="数据目录").grid(row=0, column=0, sticky="e", padx=(0, 8), pady=3)
@@ -1448,6 +1587,13 @@ class GeneralSettingsTab(_BaseSettingsTab):
         self._schedule_apply()
         self._hint("更改即时生效")
 
+    def _on_chip_lines(self):
+        if self._loading:
+            return
+        self.config.set(int(self._chip_lines_var.get()), "ui", "overlay_chip_lines")
+        self._schedule_apply()
+        self._hint("更改即时生效")
+
     def _on_max_rows(self):
         if self._loading:
             return
@@ -1467,6 +1613,8 @@ class GeneralSettingsTab(_BaseSettingsTab):
             alpha = float(self.config.get("ui", "alpha", default=0.9) or 0.9)
             self.alpha_var.set(alpha)
             self.alpha_label.config(text="%d%%" % round(alpha * 100))
+            self._chip_lines_var.set(str(chip_lines_setting(self.config)))
+            self._chip_lines_seg.repaint()
         finally:
             self._loading = False
 

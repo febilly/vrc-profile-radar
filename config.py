@@ -160,6 +160,7 @@ DEFAULT_CONFIG = {
         "alpha": 0.9,
         "show_avatars": True,
         "overlay_max_rows": 20,
+        "overlay_chip_lines": 1,
         "overlay_x": -1,
         "overlay_y": -1,
         "main_w": 820,

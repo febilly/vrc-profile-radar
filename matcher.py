@@ -83,6 +83,18 @@ def slim_profile(full):
     return profile
 
 
+def _refresh_hit_display(hit, rule):
+    """规则改名/改色/改显示方式后，同步已有命中条目的展示字段（不重新匹配）。"""
+    hit["color"] = rule.color
+    if hit.get("type") == MUTUAL:
+        return  # 共同好友的 name 是按 {count} 模板渲染过的，由共同好友流程自己刷新
+    hit["name"] = rule.name
+    if rule.type == LLM:
+        hit["label"] = rules_mod.chip_label(rule, reason=hit.get("reason", ""))
+    elif rule.type in (KEYWORD, REGEX):
+        hit["label"] = rules_mod.chip_label(rule, hits=hit.get("hits") or [])
+
+
 class Matcher:
     def __init__(self, config, cache, api=None, log_dir="", time_fn=None):
         self.config = config
@@ -337,9 +349,7 @@ class Matcher:
                             if r.get("type") == "plugin":
                                 new_rules.append(r)
                             elif rid in enabled_rules_map:
-                                er = enabled_rules_map[rid]
-                                r["name"] = er.name
-                                r["color"] = er.color
+                                _refresh_hit_display(r, enabled_rules_map[rid])
                                 new_rules.append(r)
                         if new_rules:
                             entry["rules"] = new_rules
@@ -498,9 +508,12 @@ class Matcher:
         for rule in self._enabled_rules(KEYWORD, REGEX):
             hits = rules_mod.match_local(rule, profile)
             if hits:
+                shown = rules_mod.display_hits(rule, profile)
                 hit_rules.append({
                     "id": rule.id, "name": rule.name, "type": rule.type,
                     "reason": "、".join(hits[:5]), "color": rule.color,
+                    "hits": shown,
+                    "label": rules_mod.chip_label(rule, hits=shown),
                     "action": {"type": "detail"},
                 })
         enabled_rules_map = {r.id: r for r in self._enabled_rules()}
@@ -510,9 +523,7 @@ class Matcher:
                 rid = r.get("id")
                 if r.get("type") == "plugin" or r.get("plugin_id") or rid in enabled_rules_map:
                     if rid in enabled_rules_map:
-                        er = enabled_rules_map[rid]
-                        r["name"] = er.name
-                        r["color"] = er.color
+                        _refresh_hit_display(r, enabled_rules_map[rid])
                     preserved.append(r)
         self._update_entry(uid, entry, hit_rules + preserved)
 
@@ -574,9 +585,11 @@ class Matcher:
                     entry = self._matches.get(uid) or self._new_entry(uid, profile or {})
                 hit_rules = [r for r in entry["rules"] if r["id"] != rule.id]
                 if res.get("match"):
+                    reason = res.get("reason", "")
                     hit_rules.append({
                         "id": rule.id, "name": rule.name, "type": LLM,
-                        "reason": res.get("reason", ""), "color": rule.color,
+                        "reason": reason, "color": rule.color,
+                        "label": rules_mod.chip_label(rule, reason=reason),
                         "action": {"type": "detail"},
                     })
                 self._update_entry(uid, entry, hit_rules)

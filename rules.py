@@ -24,6 +24,15 @@ OPERATORS = {
 
 OPERATOR_DISPLAY = {">=": "≥", ">": ">", "=": "=", "<=": "≤", "<": "<"}
 
+# 悬浮窗标签显示内容（关键词 / 正则 / AI 规则可选）
+DISPLAY_NAME = "name"            # 规则名称（默认）
+DISPLAY_HITS = "hits"            # 匹配到的词（AI 规则为判断理由）
+DISPLAY_NAME_HITS = "name_hits"  # 名称：匹配到的词
+DISPLAY_MODES = (DISPLAY_NAME, DISPLAY_HITS, DISPLAY_NAME_HITS)
+DISPLAY_TYPES = (KEYWORD, REGEX, LLM)
+LABEL_MAX_HITS = 3               # 标签上最多列出几个命中词，其余折叠为「+N」
+LABEL_MAX_CHARS = 16             # 自定义标签最大字数（悬浮窗按此截断）
+
 
 def compare_count(operator_str, count, threshold):
     """count 与阈值按运算符比较；非法输入一律 False。"""
@@ -70,6 +79,7 @@ class Rule:
     operator: str = ">="
     count: int = 5
     limit_users: bool = False                  # 是否仅从指定名单(users)中筛选共同好友
+    display: str = DISPLAY_NAME                # 悬浮窗标签显示内容，见 DISPLAY_MODES
     extra: dict = field(default_factory=dict)  # 插件规则等自定义配置
 
     def get(self, key, default=None):
@@ -95,7 +105,7 @@ class Rule:
         known_keys = {
             "id", "name", "type", "keywords", "mode", "pattern", "fields",
             "prompt", "color", "enabled", "exclude_self", "exclude_friends",
-            "users", "operator", "count", "limit_users",
+            "users", "operator", "count", "limit_users", "display",
         }
         extra = {k: v for k, v in data.items() if k not in known_keys}
 
@@ -116,6 +126,8 @@ class Rule:
             operator=op,
             count=count,
             limit_users=bool(data.get("limit_users", False)),
+            display=(str(data.get("display")) if data.get("display") in DISPLAY_MODES
+                     else DISPLAY_NAME),
             extra=extra,
         )
         if not rule.id:
@@ -134,7 +146,7 @@ class Rule:
             "enabled": self.enabled,
             "exclude_self": self.exclude_self, "exclude_friends": self.exclude_friends,
             "users": self.users, "operator": self.operator, "count": self.count,
-            "limit_users": self.limit_users,
+            "limit_users": self.limit_users, "display": self.display,
         }
         if self.extra:
             d.update(self.extra)
@@ -188,20 +200,98 @@ def match_keyword(rule, profile):
     return [orig for orig, folded in kws if any(folded in t for t in texts)]
 
 
-def match_regex(rule, profile):
-    """返回命中的文本片段列表（去重）；不符合则空列表。"""
+def _regex_matches(rule, profile):
+    """正则在所选字段里的全部命中，返回 [(完整匹配, 展示用文本)]，按展示文本去重（不区分大小写）。
+
+    展示用文本：正则含捕获组且第 1 组有内容时取第 1 组，否则取完整匹配。
+    非法正则返回空列表。
+    """
     if not rule.pattern:
         return []
     try:
         compiled = re.compile(rule.pattern, re.IGNORECASE)
     except re.error:
         return []
-    hits = []
+    out, seen, empty_hit = [], set(), False
     for text in fields_text(profile, rule.fields):
-        m = compiled.search(text)
-        if m and m.group(0) not in hits:
-            hits.append(m.group(0))
-    return hits
+        for m in compiled.finditer(text):
+            full = m.group(0)
+            shown = full
+            if compiled.groups and m.group(1):
+                shown = m.group(1)
+            if not full:
+                empty_hit = True
+                continue
+            key = shown.casefold()
+            if key not in seen:
+                seen.add(key)
+                out.append((full, shown))
+    if not out and empty_hit:
+        out.append(("", ""))  # 只匹配到空串（如 a*）时仍视为命中，与旧行为一致
+    return out
+
+
+def match_regex(rule, profile):
+    """返回命中的文本片段列表（去重）；不符合则空列表。"""
+    return [full for full, _ in _regex_matches(rule, profile)]
+
+
+def display_hits(rule, profile):
+    """悬浮窗标签用的命中词：关键词规则为命中的关键词，正则规则为匹配文本（有捕获组取第 1 组）。"""
+    if rule.type == KEYWORD:
+        return match_keyword(rule, profile)
+    if rule.type == REGEX:
+        return [shown for _, shown in _regex_matches(rule, profile) if shown]
+    return []
+
+
+def format_hits(hits, max_hits=LABEL_MAX_HITS, max_chars=LABEL_MAX_CHARS):
+    """命中词列表 -> 标签文本，如「猫娘、日语 +2」。
+
+    在 max_chars 字数预算内尽量多列（最多 max_hits 个），放不下的折叠为「+N」，
+    保证「+N」不会被悬浮窗截断吃掉（必要时截短第一个词）。
+    """
+    hits = [str(h).strip() for h in (hits or []) if str(h).strip()]
+    if not hits:
+        return ""
+    shown = []
+    for h in hits[:max_hits]:
+        rest = len(hits) - len(shown) - 1
+        suffix = " +%d" % rest if rest else ""
+        candidate = "、".join(shown + [h]) + suffix
+        if len(candidate) > max_chars:
+            if shown:
+                break
+            if suffix:  # 第一个词就放不下「+N」：先截短它，保证 +N 可见
+                h = h[:max(1, max_chars - len(suffix) - 1)] + "…"
+        shown.append(h)
+    text = "、".join(shown)
+    if len(hits) > len(shown):
+        text += " +%d" % (len(hits) - len(shown))
+    return text
+
+
+def chip_label(rule, hits=None, reason=""):
+    """按规则的显示设置生成悬浮窗标签文字。
+
+    hits：关键词/正则规则的命中词；reason：AI 规则的判断理由。
+    没有可显示的命中内容时回退为规则名称。
+    """
+    name = rule.name
+    mode = getattr(rule, "display", DISPLAY_NAME)
+    if mode == DISPLAY_NAME or rule.type not in DISPLAY_TYPES:
+        return name
+    if rule.type == LLM:
+        detail = str(reason or "").strip()
+    elif mode == DISPLAY_HITS:
+        detail = format_hits(hits)
+    else:
+        detail = format_hits(hits, max_chars=max(4, LABEL_MAX_CHARS - len(name) - 1))
+    if not detail:
+        return name
+    if mode == DISPLAY_HITS:
+        return detail
+    return "%s：%s" % (name, detail)
 
 
 def match_local(rule, profile):
@@ -224,6 +314,7 @@ def rule_signature(rule):
         "users": sorted(u.get("user_id", "") for u in rule.users),
         "operator": rule.operator, "count": rule.count,
         "limit_users": getattr(rule, "limit_users", False),
+        "display": getattr(rule, "display", DISPLAY_NAME),
     }, ensure_ascii=False, sort_keys=True)
 
 

@@ -15,6 +15,7 @@ import tkinter as tk
 import webbrowser
 
 import theme
+from rules import LABEL_MAX_CHARS
 from theme import BG, BG_CARD, BG_HOVER, BORDER, FG, FG_DIM, OK, WARN, ERR
 
 try:
@@ -34,6 +35,56 @@ STATUS_COLOR = {"info": OK, "warn": WARN, "error": ERR}
 
 def short_text(text, limit):
     return text if len(text) <= limit else text[:limit] + "…"
+
+
+CHIP_NAME_LIMIT = 10    # 标签显示规则名称时的最大字数
+CHIP_LABEL_LIMIT = LABEL_MAX_CHARS   # 标签显示命中词等自定义内容时的最大字数
+
+
+CHIPS_PER_LINE = 3      # 每行最多几个标签
+MAX_CHIP_LINES = 3      # 每人标签最多可设几行
+
+
+def chip_lines_setting(config):
+    """通用设置里的「每人最多显示几行标签」，限制在 1~MAX_CHIP_LINES。"""
+    try:
+        n = int(config.get("ui", "overlay_chip_lines", default=1) or 1)
+    except (TypeError, ValueError):
+        n = 1
+    return max(1, min(MAX_CHIP_LINES, n))
+
+
+def chip_layout(n_chips, max_lines, per_line=CHIPS_PER_LINE):
+    """标签分行：返回 (每行标签数列表, 折叠为 +N 的数量)。没有标签时仍占 1 行（只有昵称）。"""
+    shown = min(n_chips, per_line * max_lines)
+    lines = [min(per_line, shown - i) for i in range(0, shown, per_line)] or [0]
+    return lines, n_chips - shown
+
+
+def split_columns(line_counts, max_rows):
+    """按实际占用行数把玩家分列：每列累计行数不超过 max_rows，一个玩家的多行不拆到两列。
+
+    line_counts：每个玩家占几行；返回每列包含的玩家下标列表。
+    """
+    columns, cur, used = [], [], 0
+    for i, n in enumerate(line_counts):
+        if cur and used + n > max_rows:
+            columns.append(cur)
+            cur, used = [], 0
+        cur.append(i)
+        used += n
+    if cur:
+        columns.append(cur)
+    return columns
+
+
+def chip_text(rule):
+    """悬浮窗标签文字：有自定义 label（命中词 / AI 理由）用 label，否则用规则名称。"""
+    name = rule.get("name", "") or ""
+    label = rule.get("label") or ""
+    if label and label != name:
+        return short_text(label, CHIP_LABEL_LIMIT)
+    return short_text(name, CHIP_NAME_LIMIT)
 
 
 class Overlay:
@@ -252,7 +303,7 @@ class Overlay:
             uid = m.get("user_id") or ""
             name = m.get("name") or ""
             rules = tuple(
-                (r.get("id"), r.get("name"), r.get("color"), r.get("reason"))
+                (r.get("id"), r.get("name"), r.get("label"), r.get("color"), r.get("reason"))
                 for r in m.get("rules", [])
             )
             sig.append((uid, name, rules))
@@ -270,7 +321,8 @@ class Overlay:
         if max_rows < 1:
             max_rows = 20
 
-        sig = (self._matches_signature(self.matches), show_avatars, max_rows)
+        chip_lines = chip_lines_setting(self.config)
+        sig = (self._matches_signature(self.matches), show_avatars, max_rows, chip_lines)
         if not force and sig == self._rendered_matches_sig:
             return
         self._rendered_matches_sig = sig
@@ -283,8 +335,11 @@ class Overlay:
                             anchor="w", padx=10, pady=4)
             hint.pack(fill="x")
         else:
-            # 超过 max_rows 时切分成多列
-            columns = [self.matches[i:i + max_rows] for i in range(0, len(self.matches), max_rows)]
+            # 累计行数超过 max_rows 时切分成多列（一人多行标签时按实际行数计）
+            line_counts = [len(chip_layout(len(m.get("rules", [])), chip_lines)[0])
+                           for m in self.matches]
+            columns = [[self.matches[i] for i in idxs]
+                       for idxs in split_columns(line_counts, max_rows)]
             cols_container = tk.Frame(new_frame, bg=BG)
             cols_container.pack(fill="both", expand=True)
 
@@ -295,7 +350,7 @@ class Overlay:
                 col_frame = tk.Frame(cols_container, bg=BG)
                 col_frame.pack(side="left", fill="y", anchor="n")
                 for match in col_matches:
-                    self._build_row(col_frame, match, show_avatars, new_avatar_labels)
+                    self._build_row(col_frame, match, show_avatars, new_avatar_labels, chip_lines)
 
         new_frame.pack(fill="both", expand=True)
         old_frame = self.content_frame
@@ -305,9 +360,10 @@ class Overlay:
             old_frame.destroy()
         self._refit()
 
-    def _build_row(self, parent, match, show_avatars, avatar_dict=None):
+    def _build_row(self, parent, match, show_avatars, avatar_dict=None, chip_lines=1):
         row = tk.Frame(parent, bg=BG)
-        row.pack(fill="x", padx=6, pady=2)
+        # 允许多行标签时加大人与人之间的间距、收紧同一人的行距，避免续行看起来像下一个人
+        row.pack(fill="x", padx=6, pady=theme.px(4) if chip_lines > 1 else 2)
 
         uid = match.get("user_id")
         avatar = None
@@ -328,41 +384,62 @@ class Overlay:
                 avatar.config(image=photo, text="", width=self.avatar_px, height=self.avatar_px)
             else:
                 avatar.config(text="·", width=2, height=1)
-            avatar.pack(side="left", padx=(0, 6))
+            avatar.pack(side="left", anchor="n", padx=(0, 6))
             if uid:
                 if avatar_dict is not None:
                     avatar_dict[uid] = avatar
                 else:
                     self.row_avatar_labels[uid] = avatar
 
-        name = tk.Label(row, text=match.get("name") or "?", bg=BG, fg=FG, font=NAME_FONT)
-        name.pack(side="left")
-        for rule in match.get("rules", [])[:3]:
-            fg_color = rule.get("color") or theme.chip_color(rule.get("name", ""))
-            chip = tk.Label(row, text=short_text(rule.get("name", ""), 10), bg=theme.CHIP_BG,
-                            fg=fg_color, font=TINY_FONT, padx=5, pady=1, cursor="hand2")
-            chip._is_chip = True
-            chip.pack(side="left", padx=(5, 0))
-            chip.bind("<Button-1>", lambda e, r=rule, m=match: self._on_chip_click(e, r, m))
-            chip.bind("<Enter>", lambda e, c=chip: c.config(bg="#3d4046"), add="+")
-            chip.bind("<Leave>", lambda e, c=chip: c.config(bg=theme.CHIP_BG), add="+")
-            chip_reason = rule.get("reason")
-            if chip_reason:
-                self._tooltip(chip, "%s: %s" % (rule.get("name", ""), chip_reason))
-        more = len(match.get("rules", [])) - 3
+        # 右侧内容区：第 1 行昵称 + 标签；放不下的标签换到下一行，与昵称左对齐
+        content = tk.Frame(row, bg=BG)
+        content.pack(side="left", fill="x", anchor="n")
+        rules = match.get("rules", [])
+        lines, more = chip_layout(len(rules), chip_lines)
+        line_frames = []
+        idx = 0
+        for li, count in enumerate(lines):
+            line = tk.Frame(content, bg=BG)
+            line.pack(fill="x", anchor="w", pady=(0 if li == 0 else 1, 0))
+            line_frames.append(line)
+            if li == 0:
+                tk.Label(line, text=match.get("name") or "?", bg=BG, fg=FG,
+                         font=NAME_FONT).pack(side="left")
+            for j in range(count):
+                rule = rules[idx]
+                idx += 1
+                fg_color = rule.get("color") or theme.chip_color(rule.get("name", ""))
+                chip = tk.Label(line, text=chip_text(rule), bg=theme.CHIP_BG,
+                                fg=fg_color, font=TINY_FONT, padx=5, pady=1, cursor="hand2")
+                chip._is_chip = True
+                # 续行第一个标签贴着左边（与昵称对齐），其余与前一个隔 5px
+                chip.pack(side="left", padx=(0 if (li > 0 and j == 0) else 5, 0))
+                chip.bind("<Button-1>", lambda e, r=rule, m=match: self._on_chip_click(e, r, m))
+                chip.bind("<Enter>", lambda e, c=chip: c.config(bg="#3d4046"), add="+")
+                chip.bind("<Leave>", lambda e, c=chip: c.config(bg=theme.CHIP_BG), add="+")
+                chip_reason = rule.get("reason")
+                if chip_reason:
+                    self._tooltip(chip, "%s: %s" % (rule.get("name", ""), chip_reason))
         if more > 0:
-            more_lbl = tk.Label(row, text="+%d" % more, bg=BG, fg=FG_DIM, font=TINY_FONT)
+            more_lbl = tk.Label(line_frames[-1], text="+%d" % more, bg=BG, fg=FG_DIM, font=TINY_FONT)
             more_lbl.pack(side="left", padx=(4, 0))
 
-        row_widgets = [w for w in [row] + row.winfo_children() if not getattr(w, "_is_chip", False)]
+        row_widgets = [w for w in self._descendants(row) if not getattr(w, "_is_chip", False)]
         reasons = "；".join("%s: %s" % (r.get("name", ""), r.get("reason", ""))
-                            for r in match.get("rules", []) if r.get("reason"))
+                            for r in rules if r.get("reason"))
         for w in row_widgets:
             w.bind("<Button-1>", lambda e, m=match: self._show_detail(m))
             w.bind("<Enter>", lambda e, r=row: self._hover(r, True))
             w.bind("<Leave>", lambda e, r=row: self._hover(r, False))
             if reasons:
                 self._tooltip(w, reasons)
+
+    @staticmethod
+    def _descendants(widget):
+        out = [widget]
+        for child in widget.winfo_children():
+            out.extend(Overlay._descendants(child))
+        return out
 
     def _on_chip_click(self, event, rule, match):
         """点击标签：执行各规则的自定义动作（内置规则为详情弹窗，插件规则为自定义动作如打开网页）。"""
@@ -380,10 +457,13 @@ class Overlay:
     def _hover(self, row, on):
         color = BG_HOVER if on else BG
         row.config(bg=color)
-        for child in row.winfo_children():
+        for child in self._descendants(row)[1:]:
             try:
-                if not child.cget("image") and not getattr(child, "_is_chip", False):
-                    child.config(bg=color)
+                if getattr(child, "_is_chip", False):
+                    continue
+                if isinstance(child, tk.Label) and child.cget("image"):
+                    continue  # 头像图片不改底色
+                child.config(bg=color)
             except tk.TclError:
                 pass
 

@@ -14,18 +14,19 @@ import threading
 import time
 from typing import Callable, Optional
 
+from i18n import t
 from presence_osc import is_vrchat_running
 from presence_rules import (
     EvaluationContext,
     STATUS_COLORS,
     STATUS_KEEP,
-    STATUS_SHORT_LABELS,
     evaluate_condition,
     format_presence_text,
     normalize_reminder_rules,
     normalize_status_rules,
     parse_instance_type,
     rules_require_friends,
+    status_short_label,
 )
 from vrchat_api import VRChatAPIError, truncate_status_description
 
@@ -195,7 +196,7 @@ class PresenceEngine:
                 to_status="-",
                 to_desc="",
                 rule_name="-",
-                reason="手动暂停自动切换 %d 分钟" % max(1, round(seconds / 60)),
+                reason=t("presence.engine.reason_manual_pause", mins=max(1, round(seconds / 60))),
             )
         self._emit_state(force=True)
 
@@ -212,7 +213,7 @@ class PresenceEngine:
                 to_status="-",
                 to_desc="",
                 rule_name="-",
-                reason="手动恢复自动切换",
+                reason=t("presence.engine.reason_manual_resume"),
             )
         self._wakeup.set()
         self._emit_state(force=True)
@@ -310,7 +311,7 @@ class PresenceEngine:
         if exc is not None:
             if isinstance(exc, VRChatAPIError) and exc.status == 401:
                 self.cookie_valid = False
-                self.api_error = "Cookie 无效或已过期(401)"
+                self.api_error = t("presence.engine.err_401")
             else:
                 self.api_error = str(exc)
             return None
@@ -336,7 +337,7 @@ class PresenceEngine:
                         to_status=remote_status,
                         to_desc=remote_desc,
                         rule_name="-",
-                        reason="检测到手动改状态，已暂停自动切换",
+                        reason=t("presence.engine.reason_manual_override"),
                     )
             else:
                 if self.manual_override_paused:
@@ -347,7 +348,7 @@ class PresenceEngine:
                         to_status=remote_status,
                         to_desc=remote_desc,
                         rule_name="-",
-                        reason="状态与程序一致，自动恢复切换",
+                        reason=t("presence.engine.reason_auto_resume"),
                     )
         return remote_pair
 
@@ -358,7 +359,7 @@ class PresenceEngine:
             gen = self._api_gen
             if not api or not getattr(api, "configured", False):
                 self.cookie_valid = False
-                self.api_error = "未配置 Cookie"
+                self.api_error = t("presence.engine.err_no_cookie")
                 return None
 
         me, exc = self._fetch_remote_me(api)
@@ -528,8 +529,8 @@ class PresenceEngine:
             if not has_api:
                 self.cookie_valid = False
                 if auto_on:
-                    self.api_error = "未配置 Cookie"
-            elif self.api_error == "未配置 Cookie":
+                    self.api_error = t("presence.engine.err_no_cookie")
+            elif self.api_error == t("presence.engine.err_no_cookie"):
                 self.api_error = ""
 
             if auto_on and self.vrc_running and has_api and not self._api_inflight and now >= self._api_retry_after:
@@ -610,7 +611,10 @@ class PresenceEngine:
                         to_status=dp[0],
                         to_desc=dp[1],
                         rule_name=plan["rule_name"],
-                        base_reason="切换失败: %s" % (self.api_error or "获取远端状态失败"),
+                        base_reason=t(
+                            "presence.engine.reason_switch_failed",
+                            err=self.api_error or t("presence.engine.reason_fetch_failed"),
+                        ),
                     )
                 return
 
@@ -673,13 +677,13 @@ class PresenceEngine:
                     to_status=actual_status,
                     to_desc=actual_desc,
                     rule_name=rule_name,
-                    reason="规则命中切换",
+                    reason=t("presence.engine.reason_rule_switch"),
                 )
             else:
                 self._record_api_failure_locked(self._time_fn())
                 if isinstance(put_exc, VRChatAPIError) and put_exc.status == 401:
                     self.cookie_valid = False
-                    self.api_error = "Cookie 无效或已过期(401)"
+                    self.api_error = t("presence.engine.err_401")
                 else:
                     self.api_error = str(put_exc)
                 self._append_failure_history(
@@ -688,7 +692,7 @@ class PresenceEngine:
                     to_status=desired_status,
                     to_desc=desired_desc,
                     rule_name=rule_name,
-                    base_reason="切换失败: %s" % put_exc,
+                    base_reason=t("presence.engine.reason_switch_failed", err=put_exc),
                 )
 
     def get_state(self) -> dict:
@@ -721,7 +725,7 @@ class PresenceEngine:
                 "active_rule_name": self.active_rule_name,
                 "hold_remaining": hold_left,
                 "effective_status": self.effective_status,
-                "effective_status_label": STATUS_SHORT_LABELS.get(self.effective_status, self.effective_status),
+                "effective_status_label": status_short_label(self.effective_status),
                 "effective_status_text": self.effective_status_text,
                 "effective_overlay_text": self.effective_overlay_text,
                 "dot_color": dot_color,

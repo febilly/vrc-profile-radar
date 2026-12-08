@@ -158,6 +158,63 @@ def _indicator_image(kind, checked, line, mark):
     return out
 
 
+def _globe_image(size_96=17, color=FG_DIM):
+    """画一个带经纬度线的线框地球图标，返回 PIL RGBA 图（4x 超采样抗锯齿）。"""
+    from PIL import Image, ImageDraw
+
+    size = max(14, px(size_96))
+    k = 4
+    big = size * k
+    unit = big / 16.0
+    stroke = max(k, int(round(1.15 * unit)))
+    cx = cy = big / 2.0
+    r = big / 2.0 - unit * 0.85
+
+    # 先画在透明画布上，并用圆形遮罩裁切内部经纬线，避免超出外圆
+    inner = Image.new("RGBA", (big, big), (0, 0, 0, 0))
+    di = ImageDraw.Draw(inner)
+    # 中央经线
+    di.line((cx, cy - r, cx, cy + r), fill=color, width=stroke)
+    # 两侧弧形经线（内接椭圆）
+    rx = r * 0.50
+    di.ellipse((cx - rx, cy - r, cx + rx, cy + r), outline=color, width=stroke)
+    # 赤道线
+    di.line((cx - r, cy, cx + r, cy), fill=color, width=stroke)
+    # 南北纬线（略微向极点弯曲的弧线效果：使用大半径上下偏移椭圆，或干净的上下纬线）
+    lat_y = r * 0.48
+    di.line((cx - r, cy - lat_y, cx + r, cy - lat_y), fill=color, width=stroke)
+    di.line((cx - r, cy + lat_y, cx + r, cy + lat_y), fill=color, width=stroke)
+
+    mask = Image.new("L", (big, big), 0)
+    dm = ImageDraw.Draw(mask)
+    dm.ellipse((cx - r, cy - r, cx + r, cy + r), fill=255)
+
+    out = Image.new("RGBA", (big, big), (0, 0, 0, 0))
+    out.paste(inner, (0, 0), mask)
+    do = ImageDraw.Draw(out)
+    # 最后描一遍清晰的外圆轮廓
+    do.ellipse((cx - r, cy - r, cx + r, cy + r), outline=color, width=stroke)
+    return out.resize((size, size), Image.LANCZOS)
+
+
+def globe_icon_image(root, size=17, color=FG_DIM):
+    """返回缓存在 root 上的线框地球 PhotoImage（无 Pillow 时返回 None）。"""
+    try:
+        from PIL import ImageTk
+    except Exception:
+        return None
+    cache = getattr(root, "_globe_images", None)
+    if cache is None:
+        cache = {}
+        root._globe_images = cache
+    key = (int(size), str(color), round(SCALE, 3))
+    img = cache.get(key)
+    if img is None:
+        img = ImageTk.PhotoImage(_globe_image(size_96=size, color=color), master=root)
+        cache[key] = img
+    return img
+
+
 def _install_indicators(root, style):
     """把 clam 主题自带的小号复选框/单选框换成深色方框 + 白色勾（圆框 + 白点）的图片指示器。"""
     try:
@@ -293,12 +350,13 @@ def apply_dark_style(root):
                     background=BG_CARD,
                     foreground=FG,
                     arrowcolor=FG,
+                    arrowsize=px(14),
                     bordercolor=BORDER,
                     lightcolor=BORDER,
                     darkcolor=BORDER,
                     insertcolor=FG,
                     relief="flat",
-                    padding=px(3))
+                    padding=(px(6), px(3)))
     style.map("TCombobox",
               fieldbackground=[("readonly", "focus", BG_INPUT),
                                ("readonly", BG_INPUT),

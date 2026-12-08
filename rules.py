@@ -5,6 +5,8 @@ import operator
 import re
 from dataclasses import dataclass, field
 
+import i18n
+from i18n import t
 from languages import (
     extract_profile_languages,
     language_display_name,
@@ -128,7 +130,7 @@ class Rule:
 
         rule = cls(
             id=str(data.get("id") or ""),
-            name=str(data.get("name") or "未命名规则"),
+            name=str(data.get("name") or t("common.unnamed_rule")),
             type=str(data.get("type") or KEYWORD).lower(),
             keywords=[str(k) for k in (data.get("keywords") or [])],
             mode="all" if data.get("mode") == "all" else "any",
@@ -300,18 +302,19 @@ def format_hits(hits, max_hits=LABEL_MAX_HITS, max_chars=LABEL_MAX_CHARS):
     hits = [str(h).strip() for h in (hits or []) if str(h).strip()]
     if not hits:
         return ""
+    sep = i18n.list_sep()
     shown = []
     for h in hits[:max_hits]:
         rest = len(hits) - len(shown) - 1
         suffix = " +%d" % rest if rest else ""
-        candidate = "、".join(shown + [h]) + suffix
+        candidate = sep.join(shown + [h]) + suffix
         if len(candidate) > max_chars:
             if shown:
                 break
             if suffix:  # 第一个词就放不下「+N」：先截短它，保证 +N 可见
                 h = h[:max(1, max_chars - len(suffix) - 1)] + "…"
         shown.append(h)
-    text = "、".join(shown)
+    text = sep.join(shown)
     if len(hits) > len(shown):
         text += " +%d" % (len(hits) - len(shown))
     return text

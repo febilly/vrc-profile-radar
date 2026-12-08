@@ -11,6 +11,9 @@ import threading
 import time
 import uuid
 
+import i18n
+from i18n import t
+
 
 class DataMigrationError(RuntimeError):
     """旧数据目录迁移失败时抛出，避免静默生成空配置导致用户以为规则丢失。"""
@@ -84,81 +87,86 @@ DEFAULT_LOG_DIR = os.path.join(
 )
 
 
-EXAMPLE_RULES = [
-    {
-        "id": "example-regex",
-        "name": "有X(推特)链接",
-        "type": "regex",
-        "pattern": "(?:twitter|x)\\.com/[A-Za-z0-9_]{1,20}",
-        "fields": ["bio", "bioLinks"],
-        "enabled": True,
-    },
-    {
-        "id": "example-exclude",
-        "name": "排除",
-        "type": "exclude",
-        "exclude_self": True,
-        "exclude_friends": False,
-        "users": [],
-        "enabled": True,
-    },
-    {
-        "id": "example-llm",
-        "name": "VRChat创作者(AI判断)",
-        "type": "llm",
-        "prompt": "判断该用户是否是 VRChat 相关的内容创作者（例如：模型/地图制作者、主播、视频作者、摄影师、程序员）。只要资料中有明显迹象即算符合。",
-        "enabled": False,
-    },
-    {
-        "id": "example-cs",
-        "name": "计科",
-        "type": "keyword",
-        "keywords": [
-            "计科", "计算机", "Computer science", "Computerscience", "CompSci",
-            "机器学习", "Machine learning", "人工智能", "Artificial intelligence", "llm",
-        ],
-        "mode": "any",
-        "fields": ["bio"],
-        "color": "#8cff5c",
-        "display": "name",
-        "enabled": True,
-    },
-    {
-        "id": "example-mutual",
-        "name": "共同好友≥5",
-        "type": "mutual_friends",
-        "operator": ">=",
-        "count": 5,
-        "limit_users": False,
-        "users": [],
-        "color": "#ffe14d",
-        "enabled": True,
-    },
-    {
-        "id": "example-games",
-        "name": "兴趣-游戏",
-        "type": "keyword",
-        "keywords": [
-            "a short hike", "outer wilds",
-        ],
-        "mode": "any",
-        "fields": ["bio"],
-        "color": "#ffffff",
-        "display": "hits",
-        "enabled": True,
-    },
-    {
-        "id": "example-rickroll",
-        "name": "rickroll",
-        "type": "keyword",
-        "keywords": ["dQw4w9WgXcQ", "BV1GJ411x7h7", "BV1UT42167xb"],
-        "mode": "any",
-        "fields": ["bio", "bioLinks"],
-        "color": "#ff5c5c",
-        "display": "name",
-        "enabled": True,
-    },
-]
+def default_example_rules(lang=None):
+    """生成指定语言（默认当前运行语言）的内置示例雷达规则。"""
+    return [
+        {
+            "id": "example-regex",
+            "name": t("default_rules.radar.twitter", lang=lang),
+            "type": "regex",
+            "pattern": "(?:twitter|x)\\.com/[A-Za-z0-9_]{1,20}",
+            "fields": ["bio", "bioLinks"],
+            "enabled": True,
+        },
+        {
+            "id": "example-exclude",
+            "name": t("default_rules.radar.exclude", lang=lang),
+            "type": "exclude",
+            "exclude_self": True,
+            "exclude_friends": False,
+            "users": [],
+            "enabled": True,
+        },
+        {
+            "id": "example-llm",
+            "name": t("default_rules.radar.creator", lang=lang),
+            "type": "llm",
+            "prompt": t("default_rules.radar.creator_prompt", lang=lang),
+            "enabled": False,
+        },
+        {
+            "id": "example-cs",
+            "name": t("default_rules.radar.cs", lang=lang),
+            "type": "keyword",
+            "keywords": [
+                "计科", "计算机", "Computer science", "Computerscience", "CompSci",
+                "机器学习", "Machine learning", "人工智能", "Artificial intelligence", "llm",
+            ],
+            "mode": "any",
+            "fields": ["bio"],
+            "color": "#8cff5c",
+            "display": "name",
+            "enabled": True,
+        },
+        {
+            "id": "example-mutual",
+            "name": t("default_rules.radar.mutual", lang=lang),
+            "type": "mutual_friends",
+            "operator": ">=",
+            "count": 5,
+            "limit_users": False,
+            "users": [],
+            "color": "#ffe14d",
+            "enabled": True,
+        },
+        {
+            "id": "example-games",
+            "name": t("default_rules.radar.games", lang=lang),
+            "type": "keyword",
+            "keywords": [
+                "a short hike", "outer wilds",
+            ],
+            "mode": "any",
+            "fields": ["bio"],
+            "color": "#ffffff",
+            "display": "hits",
+            "enabled": True,
+        },
+        {
+            "id": "example-rickroll",
+            "name": t("default_rules.radar.rickroll", lang=lang),
+            "type": "keyword",
+            "keywords": ["dQw4w9WgXcQ", "BV1GJ411x7h7", "BV1UT42167xb"],
+            "mode": "any",
+            "fields": ["bio", "bioLinks"],
+            "color": "#ff5c5c",
+            "display": "name",
+            "enabled": True,
+        },
+    ]
+
+
+EXAMPLE_RULES = default_example_rules("zh")
 
 from presence_rules import (
     default_reminder_rules,
@@ -171,59 +179,69 @@ DEFAULT_PROFILE_ID = "profile-default"
 DEFAULT_PROFILE_NAME = "默认"
 
 
+def default_profile_name(lang=None):
+    return t("default_rules.profile_name", lang=lang)
+
+
 def _deepcopy_json(obj):
     return json.loads(json.dumps(obj, ensure_ascii=False))
 
-DEFAULT_CONFIG = {
-    "cookies": {
-        "auth": "",
-        "twoFactorAuth": "",
-    },
-    "api": {
-        "requests_per_second": 2.0,
-        "profile_cache_hours": 4,
-    },
-    "llm": {
-        "base_url": "https://api.openai.com/v1",
-        "api_key": "",
-        "model": "gpt-4o-mini",
-        "batch_size": 10,
-        "concurrency": 2,
-        "timeout_seconds": 90,
-        "result_cache_max": 10000,
-    },
-    "scan": {
-        "debounce_seconds": 3.0,
-    },
-    "radar": {
-        "enabled": True,
-    },
-    "rules": EXAMPLE_RULES,
-    "presence": {
-        "auto_switch_enabled": False,
-        "reminder_enabled": True,
-        "voice_threshold": 0.05,
-        "min_switch_interval": 60,
-        "status_rules": default_status_rules(),
-        "reminder_rules": default_reminder_rules(),
-    },
-    "ui": {
-        "always_on_top": True,
-        "alpha": 0.9,
-        "show_avatars": True,
-        "overlay_max_rows": 20,
-        "overlay_chip_lines": 1,
-        "overlay_x": -1,
-        "overlay_y": -1,
-        "main_w": 820,
-        "main_h": 640,
-    },
-    "log_dir": "",
-}
+
+def _build_default_config(lang=None):
+    return {
+        "cookies": {
+            "auth": "",
+            "twoFactorAuth": "",
+        },
+        "api": {
+            "requests_per_second": 2.0,
+            "profile_cache_hours": 4,
+        },
+        "llm": {
+            "base_url": "https://api.openai.com/v1",
+            "api_key": "",
+            "model": "gpt-4o-mini",
+            "batch_size": 10,
+            "concurrency": 2,
+            "timeout_seconds": 90,
+            "result_cache_max": 10000,
+        },
+        "scan": {
+            "debounce_seconds": 3.0,
+        },
+        "radar": {
+            "enabled": True,
+        },
+        "rules": default_example_rules(lang=lang),
+        "presence": {
+            "auto_switch_enabled": False,
+            "reminder_enabled": True,
+            "voice_threshold": 0.05,
+            "min_switch_interval": 60,
+            "status_rules": default_status_rules(lang=lang),
+            "reminder_rules": default_reminder_rules(lang=lang),
+        },
+        "ui": {
+            "language": "",
+            "always_on_top": True,
+            "alpha": 0.9,
+            "show_avatars": True,
+            "overlay_max_rows": 20,
+            "overlay_chip_lines": 1,
+            "overlay_x": -1,
+            "overlay_y": -1,
+            "main_w": 820,
+            "main_h": 640,
+        },
+        "log_dir": "",
+    }
+
+
+DEFAULT_CONFIG = _build_default_config("zh")
 
 
 class Config:
-    def __init__(self, path=None):
+    def __init__(self, path=None, initial_language=None):
         if path is None:
             migrate_legacy_data_dir()
             self.path = os.path.join(get_default_data_dir(), "config.json")
@@ -233,6 +251,7 @@ class Config:
         self.backup_dir = os.path.join(self.data_dir, "backups")
         self._lock = threading.RLock()
         self._save_timer = None
+        self._initial_language = initial_language
         self.data = {}
         self.load()
 
@@ -269,8 +288,17 @@ class Config:
                 self.data = {}
             if not isinstance(self.data, dict):
                 self.data = {}
-            self._fill_defaults(self.data, DEFAULT_CONFIG)
-            self._ensure_rule_profiles()
+
+            saved_lang = ""
+            if isinstance(self.data.get("ui"), dict):
+                saved_lang = self.data["ui"].get("language", "") or ""
+            forced_lang = i18n.normalize_language(self._initial_language)
+            startup_lang = forced_lang or i18n.resolve_startup_language(saved_lang)
+            i18n.set_language(startup_lang)
+
+            defaults = _build_default_config(startup_lang)
+            self._fill_defaults(self.data, defaults)
+            self._ensure_rule_profiles(lang=startup_lang)
             if not os.path.exists(self.path):
                 self.save()
 
@@ -404,10 +432,11 @@ class Config:
         pres["status_rules"] = normalize_status_rules(_deepcopy_json(bundle.get("status_rules")))
         pres["reminder_rules"] = normalize_reminder_rules(_deepcopy_json(bundle.get("reminder_rules")))
 
-    def _ensure_rule_profiles(self):
+    def _ensure_rule_profiles(self, lang=None):
         """保证 data['rule_profiles'] 始终合法且至少含 1 套配置；老配置无缝迁移为「默认」。"""
         rp = self.data.get("rule_profiles")
         items = []
+        fallback_name = default_profile_name(lang=lang)
         if isinstance(rp, dict) and isinstance(rp.get("items"), list):
             seen_ids = set()
             for raw in rp["items"]:
@@ -417,10 +446,10 @@ class Config:
                 if pid in seen_ids:
                     pid = self.new_profile_id()
                 seen_ids.add(pid)
-                name = str(raw.get("name") or "").strip() or DEFAULT_PROFILE_NAME
+                name = str(raw.get("name") or "").strip() or fallback_name
                 rules = raw.get("rules") if isinstance(raw.get("rules"), list) else []
-                s_rules = normalize_status_rules(raw.get("status_rules"))
-                r_rules = normalize_reminder_rules(raw.get("reminder_rules"))
+                s_rules = normalize_status_rules(raw.get("status_rules"), lang=lang)
+                r_rules = normalize_reminder_rules(raw.get("reminder_rules"), lang=lang)
                 items.append({
                     "id": pid,
                     "name": name,
@@ -433,7 +462,7 @@ class Config:
             bundle = self._live_rule_bundle()
             items = [{
                 "id": DEFAULT_PROFILE_ID,
-                "name": DEFAULT_PROFILE_NAME,
+                "name": fallback_name,
                 **bundle,
             }]
             active_id = DEFAULT_PROFILE_ID
@@ -461,7 +490,7 @@ class Config:
         target["reminder_rules"] = bundle["reminder_rules"]
 
     def _unique_profile_name(self, base_name, exclude_id=None):
-        base = str(base_name or "").strip() or "新配置"
+        base = str(base_name or "").strip() or t("profiles.default_new_name")
         rp = self.data.get("rule_profiles") or {}
         used = {
             p.get("name") for p in (rp.get("items") or [])
@@ -507,7 +536,7 @@ class Config:
         """
         clean_name = str(name or "").strip()
         if not clean_name:
-            raise ValueError("配置名称不能为空")
+            raise ValueError(t("profiles.err.empty_name"))
         with self._lock:
             self._ensure_rule_profiles()
             if template == "blank":
@@ -520,7 +549,7 @@ class Config:
                 bundle = self._live_rule_bundle()
             else:
                 bundle = {
-                    "rules": _deepcopy_json(EXAMPLE_RULES),
+                    "rules": default_example_rules(),
                     "status_rules": default_status_rules(),
                     "reminder_rules": default_reminder_rules(),
                 }
@@ -547,7 +576,7 @@ class Config:
             src = items[idx]
             name = str(new_name or "").strip()
             if not name:
-                name = self._unique_profile_name(src["name"] + " 副本")
+                name = self._unique_profile_name(src["name"] + t("common.copy_suffix"))
             dup = {
                 "id": self.new_profile_id(),
                 "name": name,

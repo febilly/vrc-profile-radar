@@ -7,8 +7,27 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+import i18n
+from i18n import t
+
 STATUS_KEEP = "keep"
 VALID_TARGET_STATUSES = ("join me", "active", "ask me", "busy", STATUS_KEEP)
+
+STATUS_LABEL_KEYS = {
+    "join me": "presence.status.join_me",
+    "active": "presence.status.active",
+    "ask me": "presence.status.ask_me",
+    "busy": "presence.status.busy",
+    STATUS_KEEP: "presence.status.keep",
+}
+
+STATUS_SHORT_LABEL_KEYS = {
+    "join me": "presence.short.join_me",
+    "active": "presence.short.active",
+    "ask me": "presence.short.ask_me",
+    "busy": "presence.short.busy",
+    STATUS_KEEP: "presence.short.keep",
+}
 
 STATUS_LABELS = {
     "join me": "join me（蓝 · 来找我玩）",
@@ -34,6 +53,15 @@ STATUS_COLORS = {
 }
 
 INSTANCE_TYPES = ("public", "friends+", "friends", "invite+", "invite", "group", "未知")
+INSTANCE_TYPE_LABEL_KEYS = {
+    "public": "presence.inst.public",
+    "friends+": "presence.inst.friends_plus",
+    "friends": "presence.inst.friends",
+    "invite+": "presence.inst.invite_plus",
+    "invite": "presence.inst.invite",
+    "group": "presence.inst.group",
+    "未知": "presence.inst.unknown",
+}
 INSTANCE_TYPE_LABELS = {
     "public": "Public（公开）",
     "friends+": "Friends+（好友+）",
@@ -53,6 +81,31 @@ OPERATORS = {
 }
 OPERATOR_DISPLAY = {">=": "≥", ">": ">", "=": "=", "<=": "≤", "<": "<"}
 WEEKDAY_NAMES = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+
+def status_label(status: str, lang=None) -> str:
+    key = STATUS_LABEL_KEYS.get(status)
+    return t(key, lang=lang) if key else str(status)
+
+
+def status_short_label(status: str, lang=None) -> str:
+    key = STATUS_SHORT_LABEL_KEYS.get(status)
+    return t(key, lang=lang) if key else str(status)
+
+
+def instance_type_label(itype: str, lang=None) -> str:
+    key = INSTANCE_TYPE_LABEL_KEYS.get(itype)
+    return t(key, lang=lang) if key else str(itype)
+
+
+def weekday_name(day: int, lang=None) -> str:
+    idx = int(day) % 7
+    return t("presence.weekday.%d" % idx, lang=lang)
+
+
+def weekday_short_name(day: int, lang=None) -> str:
+    idx = int(day) % 7
+    return t("presence.weekday_short.%d" % idx, lang=lang)
 
 
 def parse_instance_type(location: str) -> str:
@@ -167,15 +220,36 @@ CONDITION_REGISTRY: Dict[str, dict] = {}
 
 def register_condition(cond_type: str, label: str, category: str, defaults: dict,
                        evaluator: Callable[[dict, EvaluationContext], Tuple[bool, str]],
-                       summarizer: Callable[[dict, Optional[List[dict]]], str]):
+                       summarizer: Callable[[dict, Optional[List[dict]]], str],
+                       label_key: str = "", category_key: str = ""):
     CONDITION_REGISTRY[cond_type] = {
         "type": cond_type,
         "label": label,
         "category": category,
+        "label_key": label_key,
+        "category_key": category_key,
         "defaults": dict(defaults),
         "evaluator": evaluator,
         "summarizer": summarizer,
     }
+
+
+def condition_label(cond_type: str, lang=None) -> str:
+    spec = CONDITION_REGISTRY.get(cond_type)
+    if not spec:
+        return str(cond_type)
+    if spec.get("label_key"):
+        return t(spec["label_key"], lang=lang)
+    return spec["label"]
+
+
+def condition_category(cond_type: str, lang=None) -> str:
+    spec = CONDITION_REGISTRY.get(cond_type)
+    if not spec:
+        return ""
+    if spec.get("category_key"):
+        return t(spec["category_key"], lang=lang)
+    return spec["category"]
 
 
 def get_condition_spec(cond_type: str) -> Optional[dict]:
@@ -200,46 +274,46 @@ def evaluate_condition(cond: dict, ctx: EvaluationContext) -> Tuple[bool, str]:
     ctype = (cond or {}).get("type", "")
     spec = get_condition_spec(ctype)
     if not spec:
-        return False, "未知条件(%s)" % ctype
+        return False, t("presence.eval.unknown_cond", ctype=ctype)
     try:
         return spec["evaluator"](cond, ctx)
     except Exception as exc:
-        return False, "评估异常: %s" % exc
+        return False, t("presence.eval.error", err=exc)
 
 
 def summarize_condition(cond: dict, radar_rules: Optional[List[dict]] = None) -> str:
     ctype = (cond or {}).get("type", "")
     spec = get_condition_spec(ctype)
     if not spec:
-        return "未知条件(%s)" % ctype
+        return t("presence.eval.unknown_cond", ctype=ctype)
     try:
         return spec["summarizer"](cond, radar_rules)
     except Exception:
-        return spec["label"]
+        return condition_label(ctype)
 
 
 # ---- 14 种条件实现 ----
 
 def _eval_speech_idle(cond, ctx: EvaluationContext):
     if not getattr(ctx, "voice_received", False):
-        return False, "未收到 Voice"
+        return False, t("presence.eval.no_voice")
     op = cond.get("operator", ">=")
     try:
         target_min = float(cond.get("minutes", 10))
     except (TypeError, ValueError):
         target_min = 10.0
     actual_min = max(0.0, ctx.idle_seconds) / 60.0
-    return compare_num(op, actual_min, target_min), "%.1f 分钟" % actual_min
+    return compare_num(op, actual_min, target_min), t("presence.eval.minutes", val=actual_min)
 
 
 def _sum_speech_idle(cond, _radar=None):
     op = OPERATOR_DISPLAY.get(cond.get("operator", ">="), "≥")
-    return "距上次开口 %s %s 分钟" % (op, cond.get("minutes", 10))
+    return t("presence.sum.speech_idle", op=op, minutes=cond.get("minutes", 10))
 
 
 def _eval_speech_recent(cond, ctx: EvaluationContext):
     if not getattr(ctx, "voice_received", False):
-        return False, "未收到 Voice"
+        return False, t("presence.eval.no_voice")
     try:
         minutes = float(cond.get("minutes", 3))
     except (TypeError, ValueError):
@@ -250,52 +324,52 @@ def _eval_speech_recent(cond, ctx: EvaluationContext):
     except (TypeError, ValueError):
         target_sec = 5.0
     actual_sec = max(0.0, ctx.recent_speech_seconds(minutes))
-    return compare_num(op, actual_sec, target_sec), "%.1f 秒" % actual_sec
+    return compare_num(op, actual_sec, target_sec), t("presence.eval.seconds", val=actual_sec)
 
 
 def _sum_speech_recent(cond, _radar=None):
     op = OPERATOR_DISPLAY.get(cond.get("operator", ">="), "≥")
-    return "最近 %s 分钟说话 %s %s 秒" % (cond.get("minutes", 3), op, cond.get("seconds", 5))
+    return t("presence.sum.speech_recent", minutes=cond.get("minutes", 3), op=op, seconds=cond.get("seconds", 5))
 
 
 def _eval_afk(cond, ctx: EvaluationContext):
     expected = bool(cond.get("value", True))
     if ctx.afk is None:
         actual = False
-        disp = "未收到(视为否)"
+        disp = t("presence.eval.unreceived_no")
     else:
         actual = bool(ctx.afk)
-        disp = "是" if actual else "否"
+        disp = t("common.yes") if actual else t("common.no")
     return actual is expected, disp
 
 
 def _sum_afk(cond, _radar=None):
-    return "AFK 是" if bool(cond.get("value", True)) else "AFK 否"
+    return t("presence.sum.afk_yes") if bool(cond.get("value", True)) else t("presence.sum.afk_no")
 
 
 def _eval_mute_self(cond, ctx: EvaluationContext):
     expected = bool(cond.get("value", False))
     if ctx.mute_self is None:
         actual = False
-        disp = "未收到(视为否)"
+        disp = t("presence.eval.unreceived_no")
     else:
         actual = bool(ctx.mute_self)
-        disp = "是" if actual else "否"
+        disp = t("common.yes") if actual else t("common.no")
     return actual is expected, disp
 
 
 def _sum_mute_self(cond, _radar=None):
-    return "闭麦 是" if bool(cond.get("value", False)) else "闭麦 否"
+    return t("presence.sum.mute_yes") if bool(cond.get("value", False)) else t("presence.sum.mute_no")
 
 
 def _eval_osc_online(cond, ctx: EvaluationContext):
     expected = bool(cond.get("value", True))
     actual = bool(ctx.osc_online)
-    return actual is expected, "在线" if actual else "离线"
+    return actual is expected, t("common.online") if actual else t("common.offline")
 
 
 def _sum_osc_online(cond, _radar=None):
-    return "OSC 在线" if bool(cond.get("value", True)) else "OSC 离线"
+    return t("presence.sum.osc_on") if bool(cond.get("value", True)) else t("presence.sum.osc_off")
 
 
 def _eval_players_count(cond, ctx: EvaluationContext):
@@ -304,37 +378,38 @@ def _eval_players_count(cond, ctx: EvaluationContext):
         target = int(cond.get("value", 2))
     except (TypeError, ValueError):
         target = 2
-    return compare_num(op, ctx.players_count, target), "%d 人" % ctx.players_count
+    return compare_num(op, ctx.players_count, target), t("presence.eval.players", count=ctx.players_count)
 
 
 def _sum_players_count(cond, _radar=None):
     op = OPERATOR_DISPLAY.get(cond.get("operator", ">="), "≥")
-    return "房间人数 %s %s" % (op, cond.get("value", 2))
+    return t("presence.sum.players_count", op=op, value=cond.get("value", 2))
 
 
 def _eval_instance_type(cond, ctx: EvaluationContext):
     expected = str(cond.get("value", "public"))
     actual = ctx.instance_type or "未知"
-    return actual == expected, INSTANCE_TYPE_LABELS.get(actual, actual)
+    return actual == expected, instance_type_label(actual)
 
 
 def _sum_instance_type(cond, _radar=None):
     val = str(cond.get("value", "public"))
-    return "实例类型 = %s" % val
+    disp = instance_type_label(val) if val == "未知" else val
+    return t("presence.sum.instance_type", value=disp)
 
 
 def _eval_world_name_contains(cond, ctx: EvaluationContext):
     kw = str(cond.get("keyword", "")).strip()
     world = ctx.world_name or ""
-    disp = world if world else "(未知世界)"
+    disp = world if world else t("presence.eval.unknown_world")
     if not kw:
         return False, disp
     return kw.casefold() in world.casefold(), disp
 
 
 def _sum_world_name_contains(cond, _radar=None):
-    kw = str(cond.get("keyword", "")).strip() or "(空)"
-    return "世界名含「%s」" % kw
+    kw = str(cond.get("keyword", "")).strip() or t("common.empty_parens")
+    return t("presence.sum.world_name", kw=kw)
 
 
 def _eval_room_duration(cond, ctx: EvaluationContext):
@@ -344,14 +419,14 @@ def _eval_room_duration(cond, ctx: EvaluationContext):
     except (TypeError, ValueError):
         target_min = 5.0
     if not ctx.in_room:
-        return False, "未在房间"
+        return False, t("presence.eval.not_in_room")
     actual = max(0.0, ctx.room_duration_minutes)
-    return compare_num(op, actual, target_min), "%.1f 分钟" % actual
+    return compare_num(op, actual, target_min), t("presence.eval.minutes", val=actual)
 
 
 def _sum_room_duration(cond, _radar=None):
     op = OPERATOR_DISPLAY.get(cond.get("operator", ">="), "≥")
-    return "在房间时长 %s %s 分钟" % (op, cond.get("minutes", 5))
+    return t("presence.sum.room_duration", op=op, minutes=cond.get("minutes", 5))
 
 
 def _eval_friends_in_room(cond, ctx: EvaluationContext):
@@ -360,19 +435,19 @@ def _eval_friends_in_room(cond, ctx: EvaluationContext):
         target = int(cond.get("value", 1))
     except (TypeError, ValueError):
         target = 1
-    return compare_num(op, ctx.friends_in_room, target), "%d 位好友" % ctx.friends_in_room
+    return compare_num(op, ctx.friends_in_room, target), t("presence.eval.friends", count=ctx.friends_in_room)
 
 
 def _sum_friends_in_room(cond, _radar=None):
     op = OPERATOR_DISPLAY.get(cond.get("operator", ">="), "≥")
-    return "房间好友数 %s %s" % (op, cond.get("value", 1))
+    return t("presence.sum.friends_in_room", op=op, value=cond.get("value", 1))
 
 
 def _eval_specific_users_in_room(cond, ctx: EvaluationContext):
     users = cond.get("users") or []
     target_ids = [u.get("user_id") for u in users if isinstance(u, dict) and u.get("user_id")]
     if not target_ids:
-        return False, "未指定人"
+        return False, t("presence.eval.no_users")
     present = []
     for u in users:
         uid = u.get("user_id") if isinstance(u, dict) else None
@@ -380,14 +455,14 @@ def _eval_specific_users_in_room(cond, ctx: EvaluationContext):
             present.append(ctx.room_user_names.get(uid) or u.get("name") or uid)
     mode = cond.get("mode", "any")
     matched = (len(present) == len(target_ids)) if mode == "all" else (len(present) > 0)
-    disp = ("在场: " + "、".join(present[:3])) if present else "无人在场"
+    disp = t("presence.eval.present_users", names=i18n.list_sep().join(present[:3])) if present else t("presence.eval.none_present")
     return matched, disp
 
 
 def _sum_specific_users_in_room(cond, _radar=None):
     users = cond.get("users") or []
-    mode_txt = "全部" if cond.get("mode") == "all" else "任一"
-    return "指定玩家在场(%s, %d人)" % (mode_txt, len(users))
+    mode_txt = t("presence.sum.mode_all") if cond.get("mode") == "all" else t("presence.sum.mode_any")
+    return t("presence.sum.specific_users", mode=mode_txt, count=len(users))
 
 
 def _eval_radar_matches_count(cond, ctx: EvaluationContext):
@@ -401,20 +476,20 @@ def _eval_radar_matches_count(cond, ctx: EvaluationContext):
         actual = int(ctx.radar_matched_total)
     else:
         actual = int(ctx.radar_matched_by_rule.get(rule_id, 0))
-    return compare_num(op, actual, target), "%d 人" % actual
+    return compare_num(op, actual, target), t("presence.eval.players", count=actual)
 
 
 def _sum_radar_matches_count(cond, radar_rules=None):
     op = OPERATOR_DISPLAY.get(cond.get("operator", ">="), "≥")
     rid = str(cond.get("rule_id") or "")
-    rname = "任一雷达规则"
+    rname = t("presence.sum.any_radar_rule")
     if rid and rid != "*":
         rname = rid
         for r in (radar_rules or []):
             if isinstance(r, dict) and r.get("id") == rid:
                 rname = r.get("name") or rid
                 break
-    return "命中「%s」人数 %s %s" % (rname, op, cond.get("value", 1))
+    return t("presence.sum.radar_matches", name=rname, op=op, value=cond.get("value", 1))
 
 
 def _eval_time_range(cond, ctx: EvaluationContext):
@@ -423,7 +498,7 @@ def _eval_time_range(cond, ctx: EvaluationContext):
     cur_m = int(ctx.local_hour) * 60 + int(ctx.local_minute)
     disp = ctx.local_time_str
     if start_m is None or end_m is None:
-        return False, disp + "（时间格式无效）"
+        return False, t("presence.eval.invalid_time", time=disp)
     if start_m == end_m:
         matched = True
     elif start_m < end_m:
@@ -435,7 +510,7 @@ def _eval_time_range(cond, ctx: EvaluationContext):
 
 
 def _sum_time_range(cond, _radar=None):
-    return "时间段 %s~%s" % (cond.get("start", "22:00"), cond.get("end", "06:00"))
+    return t("presence.sum.time_range", start=cond.get("start", "22:00"), end=cond.get("end", "06:00"))
 
 
 def _eval_weekdays(cond, ctx: EvaluationContext):
@@ -444,84 +519,98 @@ def _eval_weekdays(cond, ctx: EvaluationContext):
         days = []
     days_set = {int(d) for d in days if isinstance(d, int) or (isinstance(d, str) and d.isdigit())}
     cur_day = int(ctx.local_weekday) % 7
-    return cur_day in days_set, WEEKDAY_NAMES[cur_day]
+    return cur_day in days_set, weekday_name(cur_day)
 
 
 def _sum_weekdays(cond, _radar=None):
     days = cond.get("days") or []
-    names = [WEEKDAY_NAMES[d].replace("周", "") for d in sorted(set(days)) if isinstance(d, int) and 0 <= d <= 6]
-    return "星期：" + ("/".join(names) if names else "未选")
+    names = [weekday_short_name(d) for d in sorted(set(days)) if isinstance(d, int) and 0 <= d <= 6]
+    return t("presence.sum.weekdays", days="/".join(names) if names else t("presence.sum.weekdays_none"))
 
 
 register_condition(
     "speech_idle", "距上次开口时长", "说话",
     {"operator": ">=", "minutes": 10},
     _eval_speech_idle, _sum_speech_idle,
+    label_key="presence.cond.speech_idle", category_key="presence.cat.speech",
 )
 register_condition(
     "speech_recent", "最近 N 分钟累计说话", "说话",
     {"minutes": 3, "operator": ">=", "seconds": 5},
     _eval_speech_recent, _sum_speech_recent,
+    label_key="presence.cond.speech_recent", category_key="presence.cat.speech",
 )
 register_condition(
     "afk", "AFK 状态", "游戏",
     {"value": True},
     _eval_afk, _sum_afk,
+    label_key="presence.cond.afk", category_key="presence.cat.game",
 )
 register_condition(
     "mute_self", "游戏内闭麦", "游戏",
     {"value": False},
     _eval_mute_self, _sum_mute_self,
+    label_key="presence.cond.mute_self", category_key="presence.cat.game",
 )
 register_condition(
     "osc_online", "OSC 在线", "游戏",
     {"value": True},
     _eval_osc_online, _sum_osc_online,
+    label_key="presence.cond.osc_online", category_key="presence.cat.game",
 )
 register_condition(
     "players_count", "房间人数", "房间",
     {"operator": ">=", "value": 2},
     _eval_players_count, _sum_players_count,
+    label_key="presence.cond.players_count", category_key="presence.cat.room",
 )
 register_condition(
     "instance_type", "实例类型", "房间",
     {"value": "public"},
     _eval_instance_type, _sum_instance_type,
+    label_key="presence.cond.instance_type", category_key="presence.cat.room",
 )
 register_condition(
     "world_name_contains", "世界名包含关键词", "房间",
     {"keyword": ""},
     _eval_world_name_contains, _sum_world_name_contains,
+    label_key="presence.cond.world_name_contains", category_key="presence.cat.room",
 )
 register_condition(
     "room_duration", "进入当前房间时长", "房间",
     {"operator": ">=", "minutes": 5},
     _eval_room_duration, _sum_room_duration,
+    label_key="presence.cond.room_duration", category_key="presence.cat.room",
 )
 register_condition(
     "friends_in_room", "房间里好友数", "好友",
     {"operator": ">=", "value": 1},
     _eval_friends_in_room, _sum_friends_in_room,
+    label_key="presence.cond.friends_in_room", category_key="presence.cat.friends",
 )
 register_condition(
     "specific_users_in_room", "房间里有指定的人", "好友",
     {"users": [], "mode": "any"},
     _eval_specific_users_in_room, _sum_specific_users_in_room,
+    label_key="presence.cond.specific_users_in_room", category_key="presence.cat.friends",
 )
 register_condition(
     "radar_matches_count", "雷达命中人数", "雷达联动",
     {"rule_id": "", "operator": ">=", "value": 1},
     _eval_radar_matches_count, _sum_radar_matches_count,
+    label_key="presence.cond.radar_matches_count", category_key="presence.cat.radar",
 )
 register_condition(
     "time_range", "时间段", "时间",
     {"start": "22:00", "end": "06:00"},
     _eval_time_range, _sum_time_range,
+    label_key="presence.cond.time_range", category_key="presence.cat.time",
 )
 register_condition(
     "weekdays", "星期几", "时间",
     {"days": [0, 1, 2, 3, 4, 5, 6]},
     _eval_weekdays, _sum_weekdays,
+    label_key="presence.cond.weekdays", category_key="presence.cat.time",
 )
 
 
@@ -538,7 +627,7 @@ def format_presence_text(template: str, ctx: EvaluationContext, rule_name: str =
     text = str(template or "")
     idle_min = str(int(max(0.0, ctx.idle_seconds) // 60))
     radar_names = [str(n) for n in (ctx.radar_matched_names or []) if n][:3]
-    radar_str = "、".join(radar_names)
+    radar_str = i18n.list_sep().join(radar_names)
 
     had_radar_ph = "{radar_matches}" in text
     text = text.replace("{idle_min}", idle_min)
@@ -548,73 +637,73 @@ def format_presence_text(template: str, ctx: EvaluationContext, rule_name: str =
     text = text.replace("{radar_matches}", radar_str)
 
     if append_radar and radar_str and not had_radar_ph:
-        text += " · 房间里有 %s 符合规则" % radar_str
+        text += t("presence.append_radar", names=radar_str)
     return text
 
 
-def default_status_rules() -> List[dict]:
+def default_status_rules(lang=None) -> List[dict]:
     return [
         {
             "id": "status-afk",
-            "name": "AFK",
+            "name": t("default_rules.status.afk", lang=lang),
             "enabled": True,
             "conditions": [{"type": "afk", "value": True}],
             "status": STATUS_KEEP,
             "status_text": "",
-            "overlay_text": "AFK",
+            "overlay_text": t("default_rules.status.afk_overlay", lang=lang),
             "hold_seconds": 0,
             "is_fallback": False,
         },
         {
             "id": "status-chatting",
-            "name": "聊天中",
+            "name": t("default_rules.status.chatting", lang=lang),
             "enabled": True,
             "conditions": [{"type": "speech_recent", "minutes": 3, "operator": ">=", "seconds": 5}],
             "status": "ask me",
-            "status_text": "聊天中",
-            "overlay_text": "聊天中",
+            "status_text": t("default_rules.status.chatting_text", lang=lang),
+            "overlay_text": t("default_rules.status.chatting_overlay", lang=lang),
             "hold_seconds": 60,
             "is_fallback": False,
         },
         {
             "id": "status-fallback",
-            "name": "兜底（闲着）",
+            "name": t("default_rules.status.fallback", lang=lang),
             "enabled": True,
             "conditions": [],
             "status": "join me",
-            "status_text": "闲着，来找我玩",
-            "overlay_text": "闲着 · {idle_min} 分钟没开口",
+            "status_text": t("default_rules.status.fallback_text", lang=lang),
+            "overlay_text": t("default_rules.status.fallback_overlay", lang=lang),
             "hold_seconds": 0,
             "is_fallback": True,
         },
     ]
 
 
-def default_reminder_rules() -> List[dict]:
+def default_reminder_rules(lang=None) -> List[dict]:
     return [
         {
             "id": "remind-idle-talk",
-            "name": "长时间未开口",
+            "name": t("default_rules.reminder.idle_name", lang=lang),
             "enabled": True,
             "conditions": [
                 {"type": "speech_idle", "operator": ">=", "minutes": 10},
                 {"type": "afk", "value": False},
                 {"type": "players_count", "operator": ">=", "value": 2},
             ],
-            "text": "{idle_min} 分钟没开口了",
+            "text": t("default_rules.reminder.idle_text", lang=lang),
             "append_radar_matches": False,
             "play_sound": False,
             "cooldown_minutes": 10,
         },
         {
             "id": "remind-alone",
-            "name": "单人实例提醒",
+            "name": t("default_rules.reminder.alone_name", lang=lang),
             "enabled": True,
             "conditions": [
                 {"type": "players_count", "operator": "<=", "value": 1},
                 {"type": "room_duration", "operator": ">=", "minutes": 5},
             ],
-            "text": "这里只有你，考虑换个实例",
+            "text": t("default_rules.reminder.alone_text", lang=lang),
             "append_radar_matches": False,
             "play_sound": False,
             "cooldown_minutes": 15,
@@ -626,7 +715,7 @@ def new_presence_rule_id(prefix="prule") -> str:
     return "%s-%s" % (prefix, uuid.uuid4().hex[:8])
 
 
-def normalize_status_rule(raw: dict) -> dict:
+def normalize_status_rule(raw: dict, lang=None) -> dict:
     d = dict(raw or {})
     is_fb = bool(d.get("is_fallback", False))
     status = str(d.get("status", "join me"))
@@ -637,9 +726,10 @@ def normalize_status_rule(raw: dict) -> dict:
     except (TypeError, ValueError):
         hold = 0
     conds = [] if is_fb else [dict(c) for c in (d.get("conditions") or []) if isinstance(c, dict) and c.get("type")]
+    default_name = t("default_rules.status.fallback", lang=lang) if is_fb else t("presence.ui.new_status_rule", lang=lang)
     return {
         "id": str(d.get("id") or new_presence_rule_id("srule")),
-        "name": str(d.get("name") or ("兜底" if is_fb else "未命名状态规则")),
+        "name": str(d.get("name") or default_name),
         "enabled": True if is_fb else bool(d.get("enabled", True)),
         "conditions": conds,
         "status": status,
@@ -650,21 +740,21 @@ def normalize_status_rule(raw: dict) -> dict:
     }
 
 
-def normalize_status_rules(rules: Optional[List[dict]]) -> List[dict]:
+def normalize_status_rules(rules: Optional[List[dict]], lang=None) -> List[dict]:
     if not isinstance(rules, list) or not rules:
-        return default_status_rules()
+        return default_status_rules(lang=lang)
     normal = []
     fallbacks = []
     for item in rules:
         if not isinstance(item, dict):
             continue
-        nr = normalize_status_rule(item)
+        nr = normalize_status_rule(item, lang=lang)
         if nr["is_fallback"]:
             fallbacks.append(nr)
         else:
             normal.append(nr)
     if not fallbacks:
-        fb = default_status_rules()[-1]
+        fb = default_status_rules(lang=lang)[-1]
     else:
         fb = fallbacks[0]
         fb["conditions"] = []
@@ -673,7 +763,7 @@ def normalize_status_rules(rules: Optional[List[dict]]) -> List[dict]:
     return normal + [fb]
 
 
-def normalize_reminder_rule(raw: dict) -> dict:
+def normalize_reminder_rule(raw: dict, lang=None) -> dict:
     d = dict(raw or {})
     try:
         cooldown = max(0.0, float(d.get("cooldown_minutes", 10)))
@@ -682,7 +772,7 @@ def normalize_reminder_rule(raw: dict) -> dict:
     conds = [dict(c) for c in (d.get("conditions") or []) if isinstance(c, dict) and c.get("type")]
     return {
         "id": str(d.get("id") or new_presence_rule_id("rrule")),
-        "name": str(d.get("name") or "未命名提醒规则"),
+        "name": str(d.get("name") or t("presence.rem.new_rule", lang=lang)),
         "enabled": bool(d.get("enabled", True)),
         "conditions": conds,
         "text": str(d.get("text") or ""),
@@ -692,10 +782,10 @@ def normalize_reminder_rule(raw: dict) -> dict:
     }
 
 
-def normalize_reminder_rules(rules: Optional[List[dict]]) -> List[dict]:
+def normalize_reminder_rules(rules: Optional[List[dict]], lang=None) -> List[dict]:
     if not isinstance(rules, list):
-        return default_reminder_rules()
-    return [normalize_reminder_rule(item) for item in rules if isinstance(item, dict)]
+        return default_reminder_rules(lang=lang)
+    return [normalize_reminder_rule(item, lang=lang) for item in rules if isinstance(item, dict)]
 
 
 def rules_require_friends(status_rules: List[dict], reminder_rules: List[dict]) -> bool:

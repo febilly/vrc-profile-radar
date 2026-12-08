@@ -15,6 +15,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
+import i18n
+from i18n import t
 import rules as rules_mod
 from languages import extract_profile_languages
 from rules import (
@@ -220,7 +222,7 @@ class Matcher:
         self._scan_thread.start()
         self._avatar_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="Avatar")
         self._scan_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="ScanWorker")
-        self._status("监控中，等待进入实例…")
+        self._status(t("matcher.monitoring"))
 
     def stop(self):
         self._stop.set()
@@ -243,7 +245,7 @@ class Matcher:
                 if self._matches:
                     self._matches.clear()
                     self._emit_matches()
-            self._status("雷达已关闭")
+            self._status(t("matcher.radar_off"))
         elif not was_radar and new_radar:
             self.rescan(immediate=True)
         self._ensure_friends()
@@ -283,7 +285,7 @@ class Matcher:
                 self._profiles.clear()
                 # 不清 world_name：新版日志里 Entering Room（世界名）排在 Joining 之前，
                 # 清掉会丢失刚拿到的世界名；旧世界名已在 left_room 时清掉。
-            self._status("进入新实例，正在收集玩家…")
+            self._status(t("matcher.entering_instance"))
             self._emit_matches()
             self._schedule_scan()
         elif kind == "left_room":
@@ -299,7 +301,7 @@ class Matcher:
                 self._players.clear()
                 self._matches.clear()
                 self._profiles.clear()
-            self._status("正在切换实例…")
+            self._status(t("matcher.switching_instance"))
             self._emit_matches()
         elif kind == "world_name":
             with self._lock:
@@ -417,11 +419,11 @@ class Matcher:
         has_api = self.api is not None and self.api.configured
         if not has_api and not self._profiles:
             self._cookie_error = True
-            self._status("未配置 VRChat Cookie，无法获取资料（设置里填 auth cookie）", level="warn")
+            self._status(t("matcher.no_cookie"), level="warn")
             return
 
         self._cookie_error = False
-        self._status("正在拉取 %d 位玩家资料…" % len(snapshot))
+        self._status(t("matcher.fetching_n", count=len(snapshot)))
         self._scanning = True
         try:
             self._ensure_friends()
@@ -580,7 +582,7 @@ class Matcher:
                             failed += 1
                         total_done = fetched + failed
                     if total_done % 5 == 0 or total_done == total_tasks:
-                        self._status("拉取资料中… %d/%d" % (total_done, total_tasks))
+                        self._status(t("matcher.fetching_progress", done=total_done, total=total_tasks))
                     # 每完成一项即实时推送更新到界面
                     self._emit_matches()
                     self._request_avatars()
@@ -716,9 +718,11 @@ class Matcher:
             with self._lock:
                 count = len(self._matches)
             level = "warn" if failed else "info"
-            excluded_note = "，排除 %d 人" % skipped if skipped else ""
-            self._status("扫描完成：实例内 %d 人%s，匹配 %d 人"
-                         % (len(snapshot), excluded_note, count), level=level)
+            excluded_note = t("matcher.excluded_part", count=skipped) if skipped else ""
+            self._status(
+                t("matcher.scan_done", total=len(snapshot), excluded=excluded_note, matched=count),
+                level=level,
+            )
             self._emit_matches()
             self._request_avatars()
         finally:
@@ -754,9 +758,9 @@ class Matcher:
             full = self.api.get_profile(uid)
         except VRChatAPIError as exc:
             if exc.status == 401:
-                self._status("Cookie 无效或已过期，请在设置里重新获取", level="error")
+                self._status(t("matcher.cookie_expired"), level="error")
                 raise
-            self._status("获取 %s 失败: %s" % (uid, exc), level="warn")
+            self._status(t("matcher.fetch_failed", uid=uid, err=exc), level="warn")
             if cached:
                 cached_copy = dict(cached)
                 cached_copy["_fetched_at"] = fetched_at
@@ -780,7 +784,7 @@ class Matcher:
                 shown = rules_mod.display_hits(rule, profile)
                 hit_rules.append({
                     "id": rule.id, "name": rule.name, "type": rule.type,
-                    "reason": "、".join(hits[:5]), "color": rule.color,
+                    "reason": i18n.list_sep().join(hits[:5]), "color": rule.color,
                     "hits": shown,
                     "label": rules_mod.chip_label(rule, hits=shown),
                     "action": {"type": "detail"},
@@ -838,20 +842,20 @@ class Matcher:
             return
 
         for rule in llm_rules:
-            self._status("LLM 规则「%s」匹配中…" % rule.name)
+            self._status(t("matcher.llm_running", name=rule.name))
             try:
                 results = self.llm.match_rule(
                     rule, users,
                     progress=lambda done, total: self._status(
-                        "LLM 规则「%s」%d/%d 人" % (rule.name, done, total)),
+                        t("matcher.llm_progress", name=rule.name, done=done, total=total)),
                 )
             except LLMNotConfigured:
                 if not self._llm_warned:
                     self._llm_warned = True
-                    self._status("LLM 规则已跳过：未配置 API Key（不影响本地规则）", level="warn")
+                    self._status(t("matcher.llm_no_key"), level="warn")
                 return
             except Exception as exc:
-                self._status("LLM 规则「%s」失败: %s" % (rule.name, exc), level="warn")
+                self._status(t("matcher.llm_failed", name=rule.name, err=exc), level="warn")
                 continue
 
             for uid, res in results.items():
@@ -981,13 +985,13 @@ class Matcher:
                     for u in friends if isinstance(u, dict) and u.get("id")
                 }
                 self._friends_at = time.time()
-            self._status("好友列表已加载：%d 人" % len(self._friends))
+            self._status(t("matcher.friends_loaded", count=len(self._friends)))
             self._schedule_scan()  # 好友数据到位后重扫一次，让排除立即生效
         except VRChatAPIError as exc:
             if exc.status == 401:
-                self._status("Cookie 无效或已过期，无法加载好友列表", level="error")
+                self._status(t("matcher.friends_cookie_expired"), level="error")
             else:
-                self._status("好友列表加载失败: %s" % exc, level="warn")
+                self._status(t("matcher.friends_failed", err=exc), level="warn")
         finally:
             self._friends_loading = False
 
@@ -1027,7 +1031,7 @@ class Matcher:
                 matched_count = sum(1 for f in friends if (f.get("id") or f.get("userId")) in target_uids)
                 hit = compare_count(rule.operator, matched_count, rule.count)
                 actual_count = matched_count
-                reason = "指定共同好友 %d 人" % matched_count
+                reason = t("matcher.mutual_target_reason", count=matched_count)
             else:
                 if cached_only:
                     count, fetched_at = self.cache.get_mutual_count(me, uid)
@@ -1039,7 +1043,7 @@ class Matcher:
                     continue
                 hit = compare_count(rule.operator, count, rule.count)
                 actual_count = count
-                reason = "共同好友 %d 人" % count
+                reason = t("matcher.mutual_reason", count=count)
 
             if hit:
                 display_name = format_rule_display_name(rule.name, actual_count)
@@ -1084,7 +1088,7 @@ class Matcher:
             return
 
         for rule in rules:
-            self._status("共同好友规则「%s」计算中…" % rule.name)
+            self._status(t("matcher.mutual_running", name=rule.name))
 
         now = time.time()
         need_count = any(not getattr(r, "limit_users", False) for r in rules)
@@ -1130,9 +1134,9 @@ class Matcher:
             me = self.api.get_me()
         except VRChatAPIError as exc:
             if exc.status == 401:
-                self._status("Cookie 无效或已过期，请在设置里重新获取", level="error")
+                self._status(t("matcher.cookie_expired"), level="error")
                 raise
-            self._status("获取账号信息失败: %s" % exc, level="warn")
+            self._status(t("matcher.me_failed", err=exc), level="warn")
             return ""
         self._me_uid = me.get("id", "")
         return self._me_uid
@@ -1147,7 +1151,7 @@ class Matcher:
         except VRChatAPIError as exc:
             if exc.status == 401:
                 raise
-            self._status("获取共同好友数失败: %s" % exc, level="warn")
+            self._status(t("matcher.mutual_count_failed", err=exc), level="warn")
             return cached
         count = parse_mutual_count(data)
         if count is None:
@@ -1165,7 +1169,7 @@ class Matcher:
         except VRChatAPIError as exc:
             if exc.status == 401:
                 raise
-            self._status("获取共同好友列表失败: %s" % exc, level="warn")
+            self._status(t("matcher.mutual_list_failed", err=exc), level="warn")
             return cached
         if not isinstance(data, list):
             return cached
@@ -1185,7 +1189,8 @@ class Matcher:
                     "user_id": uid,
                     "name": p.get("name", ""),
                     "rules": [],
-                    "status": "等待检测",
+                    "status_key": "waiting",
+                    "status": t("roster.waiting"),
                     "bio": "",
                 }
                 is_local = bool(
@@ -1193,17 +1198,23 @@ class Matcher:
                     or (self._local_name and p.get("name") == self._local_name)
                 )
                 if is_local:
-                    entry["status"] = "本机"
+                    entry["status_key"] = "local"
+                    entry["status"] = t("roster.local")
                 elif uid and uid in excluded:
-                    entry["status"] = "已排除"
+                    entry["status_key"] = "excluded"
+                    entry["status"] = t("roster.excluded")
                 elif not uid:
-                    entry["status"] = "无法查询"
+                    entry["status_key"] = "unqueryable"
+                    entry["status"] = t("roster.unqueryable")
                 elif uid in self._failed_uids:
-                    entry["status"] = "获取失败"
+                    entry["status_key"] = "failed"
+                    entry["status"] = t("roster.failed")
                 elif uid in self._profiles:
-                    entry["status"] = "已检测"
+                    entry["status_key"] = "checked"
+                    entry["status"] = t("roster.checked")
                 elif self._scanning and (uid in self._fetching_uids or self._fetching_uid == uid):
-                    entry["status"] = "检测中"
+                    entry["status_key"] = "checking"
+                    entry["status"] = t("roster.checking")
                 profile = self._profiles.get(uid) or {}
                 entry["bio"] = re.sub(r"\s+", " ", profile.get("bio") or "").strip()
                 match = self._matches.get(uid)

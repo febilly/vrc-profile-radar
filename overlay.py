@@ -15,6 +15,7 @@ import tkinter as tk
 import webbrowser
 
 import theme
+from i18n import t
 from languages import extract_profile_languages, language_display_name
 from rules import LABEL_MAX_CHARS
 from theme import BG, BG_CARD, BG_HOVER, BORDER, FG, FG_DIM, OK, WARN, ERR
@@ -130,10 +131,7 @@ class Overlay:
         self._destroyed = False
 
         self.top = tk.Toplevel(root)
-        title = "VRC 社交助手（悬浮窗）"
-        if getattr(root, "_demo", False):
-            title += "（演示模式）"
-        self.top.title(title)
+        self._update_window_title()
         self.top.overrideredirect(True)
         self.top.attributes("-topmost", bool(config.get("ui", "always_on_top", default=True)))
         self._alpha = float(config.get("ui", "alpha", default=0.9) or 0.9)
@@ -166,6 +164,12 @@ class Overlay:
         self._win32_set_appwindow()
         self._appwindow_after_id = self.top.after(10, self._win32_set_appwindow)
         self._poll_after_id = self.top.after(150, self._poll)
+
+    def _update_window_title(self):
+        title = t("app.overlay_title")
+        if getattr(self.root, "_demo", False):
+            title += t("app.demo_suffix")
+        self.top.title(title)
 
     def _open_main_tab(self, tab=None):
         if not self.open_main:
@@ -262,7 +266,7 @@ class Overlay:
         self.dot.pack(side="left", padx=(8, 5))
         self._draw_dot("#888888")
 
-        self.title_label = tk.Label(self.header, text="匹配 0", bg=BG_CARD, fg=FG,
+        self.title_label = tk.Label(self.header, text=t("overlay.matches_count", count=0), bg=BG_CARD, fg=FG,
                                     font=(theme.FONT, 10, "bold"))
         self.title_label.pack(side="left")
 
@@ -289,7 +293,7 @@ class Overlay:
         self._draw_presence_dot("#888888")
 
         self.presence_label = tk.Label(
-            self._presence_row, text="状态切换：初始化中…", bg=BG_CARD, fg=FG_DIM,
+            self._presence_row, text=t("overlay.presence_init"), bg=BG_CARD, fg=FG_DIM,
             font=SMALL_FONT, anchor="w",
         )
         self.presence_label.pack(side="left", fill="x", expand=True)
@@ -336,7 +340,7 @@ class Overlay:
         new_avatar_labels = {}
 
         if not self.matches:
-            hint = tk.Label(new_frame, text="暂无匹配 · 右键打开设置", bg=BG, fg=FG_DIM, font=TINY_FONT,
+            hint = tk.Label(new_frame, text=t("overlay.empty_hint"), bg=BG, fg=FG_DIM, font=TINY_FONT,
                             anchor="w", padx=10, pady=4)
             hint.pack(fill="x")
         else:
@@ -433,8 +437,11 @@ class Overlay:
         tip_parts = []
         enc = match.get("encounters") or {}
         if enc.get("total"):
-            tip_parts.append("相遇 %d 次（公开 %d / 私人 %d）" % (
-                int(enc.get("total", 0)), int(enc.get("public", 0)), int(enc.get("private", 0))
+            tip_parts.append(t(
+                "overlay.enc_tip",
+                total=int(enc.get("total", 0)),
+                pub=int(enc.get("public", 0)),
+                priv=int(enc.get("private", 0)),
             ))
         reasons = "；".join("%s: %s" % (r.get("name", ""), r.get("reason", ""))
                             for r in rules if r.get("reason"))
@@ -602,27 +609,27 @@ class Overlay:
         menu = tk.Menu(self.top, tearoff=0, bg="#0f1011", fg=FG,
                        activebackground=BG_HOVER, activeforeground=FG,
                        font=SMALL_FONT, bd=0)
-        menu.add_command(label="打开主面板", command=lambda: self._open_main_tab())
-        menu.add_command(label="折叠" if not self.collapsed else "展开",
+        menu.add_command(label=t("overlay.menu.open_main"), command=lambda: self._open_main_tab())
+        menu.add_command(label=t("overlay.menu.collapse") if not self.collapsed else t("overlay.menu.expand"),
                          command=self.toggle_collapse)
         if self.presence_engine is not None:
             menu.add_separator()
-            menu.add_command(label="暂停自动切换 30 分钟",
+            menu.add_command(label=t("overlay.menu.pause_30"),
                              command=lambda: self.presence_engine.pause_for(1800))
-            menu.add_command(label="恢复自动切换",
+            menu.add_command(label=t("overlay.menu.resume"),
                              command=self.presence_engine.resume_auto_switch)
         menu.add_separator()
         topmost = tk.BooleanVar(value=bool(self.config.get("ui", "always_on_top", default=True)))
-        menu.add_checkbutton(label="窗口置顶", variable=topmost,
+        menu.add_checkbutton(label=t("overlay.menu.topmost"), variable=topmost,
                              command=lambda: self._set_topmost(topmost.get()))
         alpha_menu = tk.Menu(menu, tearoff=0, bg="#0f1011", fg=FG,
                              activebackground=BG_HOVER, activeforeground=FG, font=SMALL_FONT)
         for pct in (100, 90, 80, 70):
             alpha_menu.add_command(label="%d%%" % pct,
                                    command=lambda p=pct: self._set_alpha(p / 100.0))
-        menu.add_cascade(label="透明度", menu=alpha_menu)
+        menu.add_cascade(label=t("overlay.menu.alpha"), menu=alpha_menu)
         menu.add_separator()
-        menu.add_command(label="退出", command=self.on_quit)
+        menu.add_command(label=t("overlay.menu.quit"), command=self.on_quit)
         menu.tk_popup(event.x_root, event.y_root)
 
     def _set_topmost(self, value):
@@ -671,11 +678,12 @@ class Overlay:
         if self._destroyed:
             return
         self.ui_queue.put(callback)
-        try:
-            if not self._destroyed and self._drain_idle_id is None:
-                self._drain_idle_id = self.top.after_idle(self._drain_ui)
-        except Exception:
-            pass
+        if threading.current_thread() is threading.main_thread():
+            try:
+                if not self._destroyed and self._drain_idle_id is None:
+                    self._drain_idle_id = self.top.after_idle(self._drain_ui)
+            except Exception:
+                pass
 
     def _drain_ui(self):
         self._drain_idle_id = None
@@ -748,12 +756,12 @@ class Overlay:
             self._presence_state = event
             self._refresh_presence_bar(refit=True)
         elif etype == "presence_reminder":
-            self.trigger_reminder_highlight(event.get("text") or event.get("rule_name") or "提醒")
+            self.trigger_reminder_highlight(event.get("text") or event.get("rule_name") or t("overlay.reminder_default"))
 
     def trigger_reminder_highlight(self, text, duration_ms=30000):
         if self._destroyed:
             return
-        self._reminder_text = str(text or "提醒")
+        self._reminder_text = str(text or t("overlay.reminder_default"))
         self._reminder_until = time.monotonic() + max(0.5, duration_ms / 1000.0)
         self._reminder_flash_phase = 8
         for attr in ("_reminder_after_id", "_reminder_flash_id"):
@@ -819,23 +827,24 @@ class Overlay:
             sep_bg = BORDER
             bar_dot = dot_color
             auto_on = bool(st.get("auto_switch_enabled"))
-            base = st.get("effective_overlay_text") or st.get("active_rule_name") or "状态切换"
-            text = base if auto_on else ("%s（未启用自动切换）" % base)
+            base = st.get("effective_overlay_text") or st.get("active_rule_name") or t("tab.presence")
+            text = base if auto_on else (base + t("overlay.bar.disabled_suffix"))
             if st.get("manual_override_paused"):
-                text += " · ⏸ 已暂停(手动改状态)"
+                text += t("overlay.bar.paused_manual")
                 fg_col = WARN
             elif st.get("timed_pause_remaining", 0) > 0:
-                text += " · ⏸ 已暂停"
+                text += t("overlay.bar.paused_timed")
                 fg_col = WARN
             elif st.get("vrc_running") and not (st.get("osc") or {}).get("osc_online"):
-                text += " · ⚠ 收不到 VRChat 的 OSC"
+                text += t("overlay.bar.no_osc")
                 fg_col = WARN
             elif st.get("vrc_running") and not (st.get("osc") or {}).get("voice_received"):
-                text = "⚠ 收不到 VRChat 的 Voice（检查 OSC）"
+                text = t("overlay.bar.no_voice")
                 fg_col = WARN
             elif auto_on and st.get("cookie_valid") is False:
                 err = st.get("api_error") or ""
-                text += " · ⚠ 未配置 Cookie" if ("未配置" in err or not err) else " · ⚠ Cookie 已失效"
+                is_missing = (not self.config.auth_cookie) or (err == t("presence.engine.err_no_cookie")) or (not err)
+                text += t("overlay.bar.no_cookie") if is_missing else t("overlay.bar.cookie_invalid")
                 fg_col = ERR
             else:
                 fg_col = FG if auto_on else FG_DIM
@@ -882,11 +891,11 @@ class Overlay:
 
     def _refresh_header(self):
         self._draw_dot(STATUS_COLOR.get(self.status_level, "#888888"))
-        self.title_label.config(text="匹配 %d" % len(self.matches))
+        self.title_label.config(text=t("overlay.matches_count", count=len(self.matches)))
         parts = []
         players = getattr(self, "_players", 0)
         if players:
-            parts.append("房间 %d 人" % players)
+            parts.append(t("overlay.room_players", count=players))
         if self.status_text:
             parts.append(short_text(self.status_text, 14))
         self.sub_label.config(text=" · ".join(parts))
@@ -924,26 +933,41 @@ class Overlay:
             self._refresh_presence_bar(refit=False)
         self._update_layout_visibility(refit=True)
 
+    def apply_language(self):
+        """切换界面语言后立即刷新悬浮窗标题、顶栏、空列表提示与底部状态栏。"""
+        if self._destroyed:
+            return
+        self._update_window_title()
+        self._refresh_header()
+        self._rebuild_rows(force=True)
+        if self.presence_engine is not None:
+            self._presence_state = self.presence_engine.get_state()
+            self._refresh_presence_bar(refit=True)
+        else:
+            self._refit()
+
     # ---------- 详情弹窗 ----------
 
     def _show_detail(self, match):
         win = tk.Toplevel(self.top)
         self._detail_win = win
-        win.title(match.get("name") or "详情")
+        win.title(match.get("name") or t("overlay.detail.title"))
         win.configure(bg=BG)
         win.attributes("-topmost", True)
 
-        def make_copy_btn(parent, text_to_copy, btn_text="复制"):
-            btn = tk.Label(parent, text=btn_text, bg=BG_CARD, fg=FG_DIM,
+        def make_copy_btn(parent, text_to_copy, btn_text=None):
+            label_text = btn_text if btn_text is not None else t("common.copy")
+            copied_text = t("common.copied")
+            btn = tk.Label(parent, text=label_text, bg=BG_CARD, fg=FG_DIM,
                            font=TINY_FONT, padx=6, pady=1, cursor="hand2",
                            highlightthickness=1, highlightbackground=BORDER)
 
             def on_enter(e):
-                if btn.cget("text") != "已复制":
+                if btn.cget("text") != copied_text:
                     btn.config(bg=BG_HOVER, fg=FG)
 
             def on_leave(e):
-                if btn.cget("text") != "已复制":
+                if btn.cget("text") != copied_text:
                     btn.config(bg=BG_CARD, fg=FG_DIM)
 
             def on_click(e):
@@ -955,8 +979,8 @@ class Overlay:
                     win.update()
                 except Exception:
                     pass
-                btn.config(text="已复制", fg=OK, bg=BG_CARD)
-                win.after(1200, lambda: btn.config(text=btn_text, fg=FG_DIM, bg=BG_CARD))
+                btn.config(text=copied_text, fg=OK, bg=BG_CARD)
+                win.after(1200, lambda: btn.config(text=label_text, fg=FG_DIM, bg=BG_CARD))
 
             btn.bind("<Enter>", on_enter)
             btn.bind("<Leave>", on_leave)
@@ -1013,8 +1037,11 @@ class Overlay:
             enc = match.get("encounters") or {"total": 0, "public": 0, "private": 0}
         enc_row = tk.Frame(info_box, bg=BG)
         enc_row.pack(anchor="w", fill="x", pady=(3, 0))
-        enc_text = "相遇：共 %d 次（公开房 %d 次 · 私人房 %d 次）" % (
-            int(enc.get("total", 0)), int(enc.get("public", 0)), int(enc.get("private", 0))
+        enc_text = t(
+            "overlay.detail.enc",
+            total=int(enc.get("total", 0)),
+            pub=int(enc.get("public", 0)),
+            priv=int(enc.get("private", 0)),
         )
         win._encounter_label = tk.Label(enc_row, text=enc_text, bg=BG, fg=FG_DIM, font=TINY_FONT)
         win._encounter_label.pack(side="left")
@@ -1025,7 +1052,7 @@ class Overlay:
             lang_names = [language_display_name(c) for c in profile_langs]
             lang_row = tk.Frame(info_box, bg=BG)
             lang_row.pack(anchor="w", fill="x", pady=(3, 0))
-            tk.Label(lang_row, text="语言：" + " · ".join(lang_names), bg=BG, fg=FG_DIM,
+            tk.Label(lang_row, text=t("overlay.detail.languages", langs=" · ".join(lang_names)), bg=BG, fg=FG_DIM,
                      font=TINY_FONT).pack(side="left")
 
         # 命中规则
@@ -1044,7 +1071,7 @@ class Overlay:
         mf_frame.pack(fill="x", pady=(10, 0))
         mf_head = tk.Frame(mf_frame, bg=BG)
         mf_head.pack(fill="x")
-        mf_title = tk.Label(mf_head, text="共同好友", bg=BG, fg=FG_DIM, font=SMALL_FONT)
+        mf_title = tk.Label(mf_head, text=t("overlay.detail.mutuals"), bg=BG, fg=FG_DIM, font=SMALL_FONT)
         mf_title.pack(side="left")
 
         mf_content = tk.Frame(mf_frame, bg=BG)
@@ -1054,10 +1081,10 @@ class Overlay:
             for w in mf_content.winfo_children():
                 w.destroy()
             if not friends:
-                tk.Label(mf_content, text="（无公开共同好友）", bg=BG, fg=FG_DIM, font=TINY_FONT).pack(anchor="w")
-                mf_title.config(text="共同好友 (0)")
+                tk.Label(mf_content, text=t("overlay.detail.mutuals_none"), bg=BG, fg=FG_DIM, font=TINY_FONT).pack(anchor="w")
+                mf_title.config(text=t("overlay.detail.mutuals_count", count=0))
                 return
-            mf_title.config(text="共同好友 (%d)" % len(friends))
+            mf_title.config(text=t("overlay.detail.mutuals_count", count=len(friends)))
             flow = tk.Frame(mf_content, bg=BG)
             flow.pack(fill="x")
             for i, f in enumerate(friends[:20]):
@@ -1067,9 +1094,9 @@ class Overlay:
                 item_chip.pack(side="left", padx=3, pady=2)
                 tk.Label(item_chip, text=f_name, bg=BG_CARD, fg=FG, font=TINY_FONT).pack(side="left")
                 if f_id:
-                    make_copy_btn(item_chip, f_id, btn_text="复制ID").pack(side="left", padx=(4, 0))
+                    make_copy_btn(item_chip, f_id, btn_text=t("overlay.detail.copy_id")).pack(side="left", padx=(4, 0))
             if len(friends) > 20:
-                tk.Label(flow, text="等共 %d 人" % len(friends), bg=BG, fg=FG_DIM, font=TINY_FONT).pack(side="left", padx=4)
+                tk.Label(flow, text=t("overlay.detail.mutuals_more", count=len(friends)), bg=BG, fg=FG_DIM, font=TINY_FONT).pack(side="left", padx=4)
 
         me = self.matcher._get_me_uid() if hasattr(self.matcher, "_get_me_uid") else ""
         if not me or not uid:
@@ -1085,7 +1112,7 @@ class Overlay:
             if cached_friends is not None:
                 render_mutuals(cached_friends)
             else:
-                loading_lbl = tk.Label(mf_content, text="正在获取共同好友…", bg=BG, fg=FG_DIM, font=TINY_FONT)
+                loading_lbl = tk.Label(mf_content, text=t("overlay.detail.mutuals_loading"), bg=BG, fg=FG_DIM, font=TINY_FONT)
                 loading_lbl.pack(anchor="w")
 
                 def fetch_task():
@@ -1109,15 +1136,15 @@ class Overlay:
         bio_text = (match.get("profile") or {}).get("bio") or ""
         bio_head = tk.Frame(body, bg=BG)
         bio_head.pack(fill="x", pady=(12, 4))
-        tk.Label(bio_head, text="简介", bg=BG, fg=FG_DIM, font=SMALL_FONT).pack(side="left")
+        tk.Label(bio_head, text=t("overlay.detail.bio"), bg=BG, fg=FG_DIM, font=SMALL_FONT).pack(side="left")
         if bio_text:
-            make_copy_btn(bio_head, bio_text, btn_text="复制简介").pack(side="left", padx=(8, 0))
+            make_copy_btn(bio_head, bio_text, btn_text=t("overlay.detail.copy_bio")).pack(side="left", padx=(8, 0))
 
         bio_box = tk.Text(body, height=8, wrap="word", relief="flat", bg="#131417", fg=FG,
                           insertbackground=FG, selectbackground="#34435c", selectforeground=FG,
                           font=SMALL_FONT, padx=8, pady=6, highlightthickness=1,
                           highlightbackground=BORDER)
-        bio_box.insert("1.0", bio_text or "(无简介)")
+        bio_box.insert("1.0", bio_text or t("overlay.detail.no_bio"))
         bio_box.config(state="disabled")
         bio_box.pack(fill="both", expand=True)
 
@@ -1126,7 +1153,7 @@ class Overlay:
         if links:
             links_head = tk.Frame(body, bg=BG)
             links_head.pack(fill="x", pady=(10, 2))
-            tk.Label(links_head, text="链接", bg=BG, fg=FG_DIM, font=SMALL_FONT).pack(side="left")
+            tk.Label(links_head, text=t("overlay.detail.links"), bg=BG, fg=FG_DIM, font=SMALL_FONT).pack(side="left")
 
             for link in links:
                 link_row = tk.Frame(body, bg=BG)
@@ -1135,5 +1162,5 @@ class Overlay:
                                font=SMALL_FONT, anchor="w")
                 lbl.pack(side="left")
                 lbl.bind("<Button-1>", lambda e, u=link: webbrowser.open(u))
-                make_copy_btn(link_row, link, btn_text="复制").pack(side="left", padx=(8, 0))
+                make_copy_btn(link_row, link, btn_text=t("common.copy")).pack(side="left", padx=(8, 0))
         return win

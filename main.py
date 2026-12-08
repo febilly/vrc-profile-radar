@@ -13,6 +13,7 @@ import sys
 import time
 
 import config as config_mod
+from i18n import t
 from cache_store import CacheStore
 from matcher import Matcher
 from presence_engine import PresenceEngine
@@ -170,7 +171,7 @@ def main():
                 from tkinter import messagebox
                 err_root = tk.Tk()
                 err_root.withdraw()
-                messagebox.showerror("VRC 社交助手 - 数据迁移失败", str(exc))
+                messagebox.showerror(t("app.migration_error_title"), str(exc))
                 err_root.destroy()
             except Exception:
                 pass

@@ -12,6 +12,7 @@ from tkinter import ttk
 import requests
 
 import theme
+from i18n import t
 from theme import BG, BG_INPUT, BORDER, FG, FG_DIM, ERR, WARN
 from trust import user_trust
 
@@ -41,9 +42,9 @@ def _trust_of(user):
 
 
 class UserSearchDialog(tk.Toplevel):
-    def __init__(self, parent, get_api, on_pick, title="搜索玩家"):
+    def __init__(self, parent, get_api, on_pick, title=None):
         super().__init__(parent)
-        self.title(title)
+        self.title(title or t("search_dialog.default_title"))
         self.configure(bg=BG)
         self.get_api = get_api
         self.on_pick = on_pick
@@ -61,10 +62,10 @@ class UserSearchDialog(tk.Toplevel):
         self.query_entry = ttk.Entry(bar, textvariable=self.query_var)
         self.query_entry.pack(side="left", fill="x", expand=True)
         self.query_entry.bind("<Return>", lambda e: self._do_search())
-        ttk.Button(bar, text="搜索", command=self._do_search, style="Tool.TButton",
-                   width=6).pack(side="left", padx=(8, 0))
+        ttk.Button(bar, text=t("common.search"), command=self._do_search, style="Tool.TButton",
+                   width=8).pack(side="left", padx=(8, 0))
 
-        self.status_label = ttk.Label(self, text="输入玩家名字后回车搜索", style="Dim.TLabel",
+        self.status_label = ttk.Label(self, text=t("search_dialog.prompt"), style="Dim.TLabel",
                                       padding=(10, 2))
         self.status_label.pack(fill="x")
 
@@ -84,7 +85,7 @@ class UserSearchDialog(tk.Toplevel):
         self.canvas.bind_all("<MouseWheel>", lambda e: self.canvas.yview_scroll(
             -e.delta // 120, "units"))
 
-        tip = ttk.Label(self, text="点击结果行加入名单", style="Dim.TLabel", padding=(10, 6))
+        tip = ttk.Label(self, text=t("search_dialog.tip"), style="Dim.TLabel", padding=(10, 6))
         tip.pack(fill="x", side="bottom")
 
         self.query_entry.focus_set()
@@ -99,9 +100,9 @@ class UserSearchDialog(tk.Toplevel):
             return
         api = self.get_api()
         if api is None or not api.configured:
-            self._set_status("请先在设置里配置 VRChat Cookie 再搜索", WARN)
+            self._set_status(t("search_dialog.no_cookie"), WARN)
             return
-        self._set_status("搜索中…", FG_DIM)
+        self._set_status(t("search_dialog.searching"), FG_DIM)
         self._clear_rows()
 
         def work():
@@ -130,12 +131,12 @@ class UserSearchDialog(tk.Toplevel):
         if kind == "results":
             users = payload[0]
             if not users:
-                self._set_status("没有找到匹配的玩家", WARN)
+                self._set_status(t("search_dialog.not_found"), WARN)
                 return
-            self._set_status("找到 %d 个结果，点击选择" % len(users))
+            self._set_status(t("search_dialog.found", count=len(users)))
             self._render(users)
         elif kind == "error":
-            self._set_status("搜索失败：%s" % payload[0], ERR)
+            self._set_status(t("search_dialog.failed", err=payload[0]), ERR)
         elif kind == "avatar":
             idx, data = payload
             self._apply_avatar(idx, data)
@@ -161,7 +162,7 @@ class UserSearchDialog(tk.Toplevel):
                     pass
 
         for idx, user in enumerate(users[:MAX_RESULTS]):
-            name = user.get("displayName") or "(未知)"
+            name = user.get("displayName") or t("common.unknown_parens")
             trust_name, trust_color, _ = _trust_of(user)
 
             row = tk.Frame(self.inner, bg=BG)

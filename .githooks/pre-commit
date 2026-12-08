@@ -1,0 +1,25 @@
+#!/usr/bin/env sh
+# Git pre-commit hook: enforce i18n translation completeness across en/zh/ja/ko.
+set -eu
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+CHECKER="$REPO_ROOT/scripts/check_i18n.py"
+
+if [ ! -f "$CHECKER" ]; then
+    exit 0
+fi
+
+if [ -x "$REPO_ROOT/.venv/Scripts/python.exe" ]; then
+    PYTHON_BIN="$REPO_ROOT/.venv/Scripts/python.exe"
+elif [ -x "$REPO_ROOT/.venv/bin/python" ]; then
+    PYTHON_BIN="$REPO_ROOT/.venv/bin/python"
+elif command -v python3 >/dev/null 2>&1; then
+    PYTHON_BIN="python3"
+elif command -v python >/dev/null 2>&1; then
+    PYTHON_BIN="python"
+else
+    echo "[pre-commit] Cannot find Python interpreter to run scripts/check_i18n.py" >&2
+    exit 1
+fi
+
+"$PYTHON_BIN" "$CHECKER"

@@ -3107,34 +3107,200 @@ def test_language_rule():
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def test_i18n():
+    print("== 多语言国际化（en / zh / ja / ko + 首次规则初始化 + 实时切换 + 钩子校验） ==")
+    import importlib.util
+    import tkinter as tk
+    from unittest.mock import patch
+    import i18n
+    import theme
+    from main_window import MainWindow
+    from overlay import Overlay
+    from presence_osc import PresenceOSC
+    from presence_engine import PresenceEngine
+
+    # 1. 语言顺序与回退逻辑
+    check("语言顺序固定为 en -> zh -> ja -> ko",
+          i18n.LANGUAGE_CODES == ("en", "zh", "ja", "ko"), repr(i18n.LANGUAGE_CODES))
+    check("语言展示名顺序正确",
+          [name for _, name in i18n.SUPPORTED_LANGUAGES] == ["English", "中文", "日本語", "한국어"])
+    check("locale 映射到受支持语言",
+          i18n.map_locale_to_language("zh_CN") == "zh"
+          and i18n.map_locale_to_language("ja-JP") == "ja"
+          and i18n.map_locale_to_language("ko_KR") == "ko"
+          and i18n.map_locale_to_language("en_US") == "en")
+    check("不支持的系统语言回退为英语",
+          i18n.map_locale_to_language("fr_FR") == "en"
+          and i18n.map_locale_to_language("de_DE") == "en"
+          and i18n.map_locale_to_language("") == "en")
+
+    with patch("i18n.detect_system_language", return_value="ja"):
+        check("未手动指定语言时自动跟随系统语言", i18n.resolve_startup_language("") == "ja")
+        check("已手动指定语言时优先使用用户语言", i18n.resolve_startup_language("ko") == "ko")
+
+    # 2. 运行翻译校验脚本（pre-commit 钩子核心逻辑）
+    checker_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scripts", "check_i18n.py")
+    spec = importlib.util.spec_from_file_location("check_i18n_mod", checker_path)
+    chk_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(chk_mod)
+    errs = chk_mod.check_i18n()
+    check("scripts/check_i18n.py 四语完整性与占位符校验全部通过", errs == [], repr(errs))
+
+    # 2b. 模拟漏翻一个 key，校验脚本必须拒绝并指出缺失的语言
+    bad_dir = tempfile.mkdtemp()
+    try:
+        bad_locales = os.path.join(bad_dir, "locales")
+        os.makedirs(bad_locales, exist_ok=True)
+        for lc in ("en", "zh", "ja", "ko"):
+            with open(os.path.join(bad_locales, "%s.json" % lc), "w", encoding="utf-8") as f:
+                data = {"hello": "hi {name}", "only_three": "ok"} if lc != "ko" else {"hello": "hi {name}"}
+                import json as _json
+                _json.dump(data, f, ensure_ascii=False)
+        bad_errs = chk_mod.check_i18n(bad_dir)
+        check("scripts/check_i18n.py 在漏掉某个语言文本时报错并拒绝",
+              bool(bad_errs) and any("ko.json" in e and "only_three" in e for e in bad_errs),
+              repr(bad_errs))
+    finally:
+        shutil.rmtree(bad_dir, ignore_errors=True)
+
+    # 3. 首次启动按启动语言初始化内置规则，之后切换语言不改写已有规则
+    tmpdir = tempfile.mkdtemp()
+    prev_lang = i18n.get_language()
+    try:
+        for lang, expected_profile, expected_twitter, expected_fallback in (
+            ("en", "Default", "Has X (Twitter) Link", "Fallback (Idle)"),
+            ("zh", "默认", "有X(推特)链接", "兜底（闲着）"),
+            ("ja", "デフォルト", "X(Twitter)リンクあり", "既定（ひま）"),
+            ("ko", "기본", "X(트위터) 링크 있음", "기본 (한가함)"),
+        ):
+            cfg_p = os.path.join(tmpdir, "first_%s" % lang, "config.json")
+            with patch("i18n.detect_system_language", return_value=lang):
+                c = config_mod.Config(cfg_p)
+            check("首次启动(%s)自动应用对应语言与默认配置名" % lang,
+                  i18n.get_language() == lang
+                  and c.get_active_rule_profile()["name"] == expected_profile,
+                  repr((i18n.get_language(), c.get_active_rule_profile()["name"])))
+            check("首次启动(%s)内置雷达与状态规则按启动语言初始化" % lang,
+                  c.rules[0]["name"] == expected_twitter
+                  and c.get("presence", "status_rules")[-1]["name"] == expected_fallback)
+
+        # 测试切换语言后：持久化 ui.language，但绝不改写已保存的规则文本；重启后按保存语言启动
+        cfg_switch_path = os.path.join(tmpdir, "switch_case", "config.json")
+        with patch("i18n.detect_system_language", return_value="en"):
+            cfg_sw = config_mod.Config(cfg_switch_path)
+        orig_radar_names = [r["name"] for r in cfg_sw.rules]
+        orig_status_names = [r["name"] for r in cfg_sw.get("presence", "status_rules")]
+        orig_rem_names = [r["name"] for r in cfg_sw.get("presence", "reminder_rules")]
+
+        root = tk.Tk()
+        root.withdraw()
+        ov = None
+        win = None
+        try:
+            theme.init_scaling(root)
+            theme.apply_dark_style(root)
+            cache = CacheStore(cfg_sw.cache_path)
+            matcher = Matcher(cfg_sw, cache, api=None)
+            osc = PresenceOSC(voice_threshold=0.05)
+            eng = PresenceEngine(cfg_sw, osc, matcher=matcher, api=None, vrc_running_fn=lambda: False)
+            ov = Overlay(root, cfg_sw, matcher, open_main=lambda tab=None: None, on_quit=lambda: None, presence_engine=eng)
+            win = MainWindow(root, cfg_sw, matcher, apply_hooks=[], overlay=ov, presence_engine=eng)
+            root.update()
+
+            check("主窗口右上角包含地球图标与四语下拉框",
+                  win.lang_bar is not None
+                  and win.lang_combo is not None
+                  and list(win.lang_combo.cget("values")) == ["English", "中文", "日本語", "한국어"]
+                  and win.lang_var.get() == "English")
+            en_tabs = [win.notebook.tab(tb, "text").strip() for tb in win.notebook.tabs()]
+            check("英语界面顶层标签正确", en_tabs == ["Radar", "Status", "Reminders", "Profiles", "General"], repr(en_tabs))
+
+            # 实时切换到日语
+            win.set_language("ja")
+            root.update()
+            ja_tabs = [win.notebook.tab(tb, "text").strip() for tb in win.notebook.tabs()]
+            check("切换为日语后主界面顶层标签即时更新",
+                  ja_tabs == ["レーダー", "ステータス切替", "リマインダー", "プロファイル", "一般設定"], repr(ja_tabs))
+            check("切换为日语后窗口标题与悬浮窗即时更新",
+                  "VRC ソーシャルアシスタント" in win.top.title()
+                  and "一致" in ov.title_label.cget("text"))
+            check("切换语言后 ui.language 已持久化为 ja", cfg_sw.get("ui", "language") == "ja")
+            check("切换语言不改写已有内置规则文本",
+                  [r["name"] for r in cfg_sw.rules] == orig_radar_names
+                  and [r["name"] for r in cfg_sw.get("presence", "status_rules")] == orig_status_names
+                  and [r["name"] for r in cfg_sw.get("presence", "reminder_rules")] == orig_rem_names)
+
+            # 实时切换到韩语
+            win.set_language("ko")
+            root.update()
+            ko_tabs = [win.notebook.tab(tb, "text").strip() for tb in win.notebook.tabs()]
+            check("切换为韩语后主界面顶层标签即时更新",
+                  ko_tabs == ["레이더", "상태 전환", "알림", "프로필", "일반 설정"], repr(ko_tabs))
+
+            # 模拟重启：系统是英语，但用户曾手动选过韩语 -> 应启动为韩语且仍保留原规则
+            with patch("i18n.detect_system_language", return_value="en"):
+                cfg_reloaded = config_mod.Config(cfg_switch_path)
+            check("重启后优先使用用户手动指定的语言",
+                  i18n.get_language() == "ko"
+                  and [r["name"] for r in cfg_reloaded.rules] == orig_radar_names)
+        finally:
+            if ov is not None:
+                ov.destroy()
+            if win is not None:
+                try:
+                    win.top.destroy()
+                except Exception:
+                    pass
+            try:
+                for aid in root.tk.call("after", "info"):
+                    try:
+                        root.after_cancel(aid)
+                    except Exception:
+                        pass
+                root.update()
+            except Exception:
+                pass
+            root.destroy()
+    finally:
+        i18n.set_language(prev_lang)
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def run():
+    from unittest.mock import patch
+    import i18n
+
     print("开始自检（不联网、不依赖 VRChat）\n")
-    test_log_parsing()
-    test_log_discovery()
-    test_trust_levels()
-    test_rules()
-    test_exclude_mutual_rules()
-    test_language_rule()
-    test_cache()
-    test_cache_retention_and_fetch_priority()
-    test_encounter_tracking()
-    test_extract_json()
-    test_config_backup()
-    test_rule_profiles()
-    test_data_dir_properties()
-    test_data_dir_migration()
-    test_presence_osc_and_api_status()
-    test_presence_rules_and_engine()
-    test_mainwindow_tabs()
-    test_presence_ui_overlay_and_demo()
-    test_overlay_logic()
-    test_rules_import_export()
-    test_dark_theme_styles()
-    test_pipeline()
-    test_pipeline_exclusion()
-    test_rule_change_overlay_refresh()
-    test_plugins_and_placeholders()
-    test_detail_mutuals_and_avatar()
+    # 固定测试期间的系统默认语言为 zh，保证现有中文断言在任何系统语言下均可确定性通过
+    with patch("i18n.detect_system_language", return_value="zh"):
+        i18n.set_language("zh")
+        test_log_parsing()
+        test_log_discovery()
+        test_trust_levels()
+        test_rules()
+        test_exclude_mutual_rules()
+        test_language_rule()
+        test_cache()
+        test_cache_retention_and_fetch_priority()
+        test_encounter_tracking()
+        test_extract_json()
+        test_config_backup()
+        test_rule_profiles()
+        test_data_dir_properties()
+        test_data_dir_migration()
+        test_presence_osc_and_api_status()
+        test_presence_rules_and_engine()
+        test_mainwindow_tabs()
+        test_presence_ui_overlay_and_demo()
+        test_overlay_logic()
+        test_rules_import_export()
+        test_dark_theme_styles()
+        test_pipeline()
+        test_pipeline_exclusion()
+        test_rule_change_overlay_refresh()
+        test_plugins_and_placeholders()
+        test_detail_mutuals_and_avatar()
+    test_i18n()
     print("\n结果: %d 通过, %d 失败" % (PASS, FAIL))
     return FAIL == 0
 

@@ -11,6 +11,8 @@ import threading
 
 import requests
 
+import i18n
+
 # 默认内置语言表（同步自 GET https://api.vrchat.cloud/api/1/config -> constants.LANGUAGE.SPOKEN_LANGUAGE_OPTIONS）
 DEFAULT_SPOKEN_LANGUAGES = {
     "afr": "Afrikaans",
@@ -153,6 +155,78 @@ LANGUAGE_ZH_HINTS = {
     "yue": "粤语 / 广东话",
     "zho": "中文",
     "zxx": "无语言内容",
+}
+
+# 英文辅助说明（供非中文界面展示提示与多语搜索）
+LANGUAGE_EN_HINTS = {
+    "afr": "Afrikaans",
+    "ara": "Arabic",
+    "ase": "American Sign Language",
+    "asf": "Auslan",
+    "ben": "Bengali",
+    "bfi": "British Sign Language",
+    "bul": "Bulgarian",
+    "ces": "Czech",
+    "cmn": "Mandarin Chinese",
+    "cym": "Welsh",
+    "dan": "Danish",
+    "deu": "German",
+    "dse": "Dutch Sign Language",
+    "ell": "Greek",
+    "eng": "English",
+    "epo": "Esperanto",
+    "est": "Estonian",
+    "fil": "Filipino",
+    "fin": "Finnish",
+    "fra": "French",
+    "fsl": "French Sign Language",
+    "gla": "Scottish Gaelic",
+    "gle": "Irish",
+    "gsg": "German Sign Language",
+    "heb": "Hebrew",
+    "hin": "Hindi",
+    "hmn": "Hmong",
+    "hrv": "Croatian",
+    "hun": "Hungarian",
+    "hye": "Armenian",
+    "ind": "Indonesian",
+    "isl": "Icelandic",
+    "ita": "Italian",
+    "jpn": "Japanese",
+    "jsl": "Japanese Sign Language",
+    "kor": "Korean",
+    "kvk": "Korean Sign Language",
+    "lav": "Latvian",
+    "lit": "Lithuanian",
+    "ltz": "Luxembourgish",
+    "mar": "Marathi",
+    "mkd": "Macedonian",
+    "mlt": "Maltese",
+    "mri": "Maori",
+    "msa": "Malay",
+    "nld": "Dutch",
+    "nor": "Norwegian",
+    "nzs": "New Zealand Sign Language",
+    "pol": "Polish",
+    "por": "Portuguese",
+    "ron": "Romanian",
+    "rus": "Russian",
+    "sco": "Scots",
+    "slk": "Slovak",
+    "slv": "Slovenian",
+    "spa": "Spanish",
+    "swe": "Swedish",
+    "tel": "Telugu",
+    "tha": "Thai",
+    "tok": "Toki Pona",
+    "tur": "Turkish",
+    "tws": "Teochew",
+    "ukr": "Ukrainian",
+    "vie": "Vietnamese",
+    "wuu": "Wu Chinese",
+    "yue": "Cantonese",
+    "zho": "Chinese",
+    "zxx": "No linguistic content",
 }
 
 _LOCK = threading.RLock()
@@ -312,24 +386,26 @@ def language_display_name(code, catalog=None):
 
 
 def language_picker_label(code, catalog=None):
-    """规则编辑器选择器里的展示文本，如 '日本語 — 日语 (jpn)'。"""
+    """规则编辑器选择器里的展示文本，如中文下 '日本語 — 日语 (jpn)'、英文下 '日本語 — Japanese (jpn)'。"""
     c = normalize_language_code(code, catalog=catalog)
     if not c:
         return ""
     langs = catalog if isinstance(catalog, dict) else get_spoken_languages()
     native = langs.get(c, c)
-    zh = LANGUAGE_ZH_HINTS.get(c, "")
-    if zh and zh != native:
-        return "%s — %s (%s)" % (native, zh, c)
+    hint_map = LANGUAGE_ZH_HINTS if i18n.get_language() == "zh" else LANGUAGE_EN_HINTS
+    hint = hint_map.get(c, "")
+    if hint and hint.casefold() != native.casefold():
+        return "%s — %s (%s)" % (native, hint, c)
     if native != c:
         return "%s (%s)" % (native, c)
     return c
 
 
 def language_search_text(code, catalog=None):
-    """用于编辑器搜索框匹配的组合文本（原名 + 中文说明 + 代码）。"""
+    """用于编辑器搜索框匹配的组合文本（原名 + 英文说明 + 中文说明 + 代码）。"""
     c = normalize_language_code(code, catalog=catalog)
     langs = catalog if isinstance(catalog, dict) else get_spoken_languages()
     native = langs.get(c, "")
+    en = LANGUAGE_EN_HINTS.get(c, "")
     zh = LANGUAGE_ZH_HINTS.get(c, "")
-    return ("%s %s %s" % (native, zh, c)).casefold()
+    return ("%s %s %s %s" % (native, en, zh, c)).casefold()

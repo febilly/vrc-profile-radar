@@ -12,6 +12,8 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 import theme
+import i18n
+from i18n import t
 from theme import BG, BG_INPUT, BORDER, FG, FG_DIM, OK, ERR, WARN
 from languages import (
     fetch_spoken_languages,
@@ -31,32 +33,84 @@ from overlay import (short_text, chip_text, chip_lines_setting,
 
 TYPE_LABEL = {KEYWORD: "关键词", REGEX: "正则", LLM: "AI判断",
               EXCLUDE: "排除", MUTUAL: "共同好友", LANGUAGE: "语言"}
-FIELD_LABELS = {"bio": "简介", "bioLinks": "链接", "displayName": "昵称",
-                "pronouns": "代词", "statusDescription": "状态描述", "tags": "标签"}
-
-# 悬浮窗标签显示内容：各规则类型下三个选项的文案、预览占位词与说明
-DISPLAY_OPTIONS = {
-    KEYWORD: (("规则名称", DISPLAY_NAME), ("命中的关键词", DISPLAY_HITS),
-              ("名称 + 关键词", DISPLAY_NAME_HITS)),
-    REGEX: (("规则名称", DISPLAY_NAME), ("匹配到的文字", DISPLAY_HITS),
-            ("名称 + 文字", DISPLAY_NAME_HITS)),
-    LLM: (("规则名称", DISPLAY_NAME), ("AI 判断理由", DISPLAY_HITS),
-          ("名称 + 理由", DISPLAY_NAME_HITS)),
-    LANGUAGE: (("规则名称", DISPLAY_NAME), ("命中的语言", DISPLAY_HITS),
-               ("名称 + 语言", DISPLAY_NAME_HITS)),
+TYPE_LABEL_KEYS = {
+    KEYWORD: "rule_type.keyword",
+    REGEX: "rule_type.regex",
+    LLM: "rule_type.llm",
+    EXCLUDE: "rule_type.exclude",
+    MUTUAL: "rule_type.mutual_friends",
+    LANGUAGE: "rule_type.language",
+}
+FIELD_LABEL_KEYS = {
+    "bio": "field.bio",
+    "bioLinks": "field.bioLinks",
+    "displayName": "field.displayName",
+    "pronouns": "field.pronouns",
+    "statusDescription": "field.statusDescription",
+    "tags": "field.tags",
 }
 SEG_ON_BG = "#34435c"   # 分段按钮选中底色（与列表选中色一致）
-DISPLAY_PLACEHOLDER = {KEYWORD: "关键词", REGEX: "匹配文字", LLM: "简介提到喜欢猫", LANGUAGE: "日本語"}
-DISPLAY_HINTS = {
-    DISPLAY_NAME: "标签只显示规则名称；悬停标签可看到命中内容。",
-    DISPLAY_HITS: {
-        KEYWORD: "标签直接显示这位玩家命中了哪些关键词（最多列 3 个，其余显示为 +N）；悬停可看到规则名称。",
-        REGEX: "标签直接显示正则匹配到的文字；正则含捕获组时只显示第 1 组。悬停可看到规则名称。",
-        LLM: "标签直接显示 AI 给出的判断理由（约 20 字以内）；悬停可看到规则名称。",
-        LANGUAGE: "标签直接显示这位玩家命中的语言（最多列 3 个，其余显示为 +N）；悬停可看到规则名称。",
-    },
-    DISPLAY_NAME_HITS: "标签显示「规则名称：命中内容」，信息最全但标签更长。",
-}
+
+
+def type_label(rtype):
+    key = TYPE_LABEL_KEYS.get(rtype)
+    return t(key) if key else ""
+
+
+def field_label(field_name):
+    key = FIELD_LABEL_KEYS.get(field_name)
+    return t(key) if key else str(field_name)
+
+
+def display_options(rtype):
+    if rtype == KEYWORD:
+        return (
+            (t("rule_editor.display.name"), DISPLAY_NAME),
+            (t("rule_editor.display.hits_keyword"), DISPLAY_HITS),
+            (t("rule_editor.display.name_hits_keyword"), DISPLAY_NAME_HITS),
+        )
+    if rtype == REGEX:
+        return (
+            (t("rule_editor.display.name"), DISPLAY_NAME),
+            (t("rule_editor.display.hits_regex"), DISPLAY_HITS),
+            (t("rule_editor.display.name_hits_regex"), DISPLAY_NAME_HITS),
+        )
+    if rtype == LLM:
+        return (
+            (t("rule_editor.display.name"), DISPLAY_NAME),
+            (t("rule_editor.display.hits_llm"), DISPLAY_HITS),
+            (t("rule_editor.display.name_hits_llm"), DISPLAY_NAME_HITS),
+        )
+    return (
+        (t("rule_editor.display.name"), DISPLAY_NAME),
+        (t("rule_editor.display.hits_language"), DISPLAY_HITS),
+        (t("rule_editor.display.name_hits_language"), DISPLAY_NAME_HITS),
+    )
+
+
+def display_placeholder(rtype):
+    keys = {
+        KEYWORD: "rule_editor.placeholder.keyword",
+        REGEX: "rule_editor.placeholder.regex",
+        LLM: "rule_editor.placeholder.llm",
+        LANGUAGE: "rule_editor.placeholder.language",
+    }
+    key = keys.get(rtype)
+    return t(key) if key else ""
+
+
+def display_hint(mode, rtype):
+    if mode == DISPLAY_NAME:
+        return t("rule_editor.hint.display_name")
+    if mode == DISPLAY_NAME_HITS:
+        return t("rule_editor.hint.display_name_hits")
+    keys = {
+        KEYWORD: "rule_editor.hint.display_hits_keyword",
+        REGEX: "rule_editor.hint.display_hits_regex",
+        LLM: "rule_editor.hint.display_hits_llm",
+        LANGUAGE: "rule_editor.hint.display_hits_language",
+    }
+    return t(keys.get(rtype, "rule_editor.hint.display_name"))
 
 # 共同好友规则：界面显示符号 <-> 配置存储的运算符
 OP_DISPLAY_LIST = ["≥", ">", "=", "≤", "<"]
@@ -101,6 +155,15 @@ class _FlowFrame(ttk.Frame):
         self._items.clear()
         self._last_width = 0
 
+    def _run_deferred_relayout(self):
+        self._deferred_relayout = False
+        try:
+            if self.winfo_exists() and self.winfo_width() > 1:
+                self._last_width = self.winfo_width()
+                self.relayout(self._last_width)
+        except tk.TclError:
+            pass
+
     def _on_configure(self, event=None):
         width = event.width if event is not None else self.winfo_width()
         if width <= 1 or width == self._last_width:
@@ -113,6 +176,9 @@ class _FlowFrame(ttk.Frame):
             width = self.winfo_width()
         if width <= 1:
             width = max(self.winfo_reqwidth(), theme.px(700))
+            if not getattr(self, "_deferred_relayout", False):
+                self._deferred_relayout = True
+                self.after_idle(self._run_deferred_relayout)
         x = 0
         y = 0
         row_h = 0
@@ -167,46 +233,48 @@ def segmented(parent, options, var, on_change=None):
 
 
 def rule_summary(rule):
-    t = rule.get("type")
-    if t == KEYWORD:
-        return short_text("、".join(rule.get("keywords") or []), 14)
-    if t == REGEX:
+    rtype = rule.get("type")
+    sep = i18n.list_sep()
+    if rtype == KEYWORD:
+        return short_text(sep.join(rule.get("keywords") or []), 14)
+    if rtype == REGEX:
         return short_text(rule.get("pattern") or "", 14)
-    if t == LLM:
+    if rtype == LLM:
         return short_text(rule.get("prompt") or "", 14)
-    if t == EXCLUDE:
+    if rtype == EXCLUDE:
         parts = []
         if rule.get("exclude_self"):
-            parts.append("自己")
+            parts.append(t("rule_editor.summary.exclude_self"))
         if rule.get("exclude_friends"):
-            parts.append("好友")
+            parts.append(t("rule_editor.summary.exclude_friends"))
         users = rule.get("users") or []
         if users:
-            parts.append("名单%d人" % len(users))
-        return "排除：" + ("、".join(parts) if parts else "未选条件")
-    if t == MUTUAL:
+            parts.append(t("rule_editor.summary.exclude_users", count=len(users)))
+        items_str = sep.join(parts) if parts else t("rule_editor.summary.exclude_none")
+        return t("rule_editor.summary.exclude_prefix", items=items_str)
+    if rtype == MUTUAL:
         op_str = OPERATOR_DISPLAY.get(rule.get("operator", ">="), "≥")
         cnt = rule.get("count", 5)
         if rule.get("limit_users"):
             u_len = len(rule.get("users") or [])
-            return "指定共同好友%s%s人（名单%d人）" % (op_str, cnt, u_len)
-        return "共同好友%s%s人" % (op_str, cnt)
-    if t == LANGUAGE:
+            return t("rule_editor.summary.mutual_limited", op=op_str, count=cnt, total=u_len)
+        return t("rule_editor.summary.mutual_all", op=op_str, count=cnt)
+    if rtype == LANGUAGE:
         langs = [language_display_name(c) for c in (rule.get("languages") or []) if c]
         if not langs:
-            return "未选语言"
-        prefix = "全部：" if rule.get("mode") == "all" else ""
-        return short_text(prefix + "、".join(langs), 14)
+            return t("rule_editor.summary.lang_none")
+        prefix = t("rule_editor.summary.lang_all_prefix") if rule.get("mode") == "all" else ""
+        return short_text(prefix + sep.join(langs), 14)
     for k in ("server_domain", "admin_url_template", "pattern", "description"):
         v = rule.get(k)
         if v:
             return short_text(str(v), 16)
-    return "插件规则"
+    return t("rule_type.plugin")
 
 
 def tree_values(rule, matcher=None):
     rtype = rule.get("type")
-    type_name = TYPE_LABEL.get(rtype)
+    type_name = type_label(rtype)
     if not type_name and matcher and getattr(matcher, "plugin_manager", None):
         rt_def = matcher.plugin_manager.get_rule_type(rtype)
         if rt_def:
@@ -222,6 +290,7 @@ def tree_values(rule, matcher=None):
 class MainWindow:
     def __init__(self, root, config, matcher, apply_hooks, overlay=None, on_quit=None,
                  presence_engine=None):
+        self.root = root
         self.config = config
         self.matcher = matcher
         self.apply_hooks = list(apply_hooks)
@@ -229,6 +298,11 @@ class MainWindow:
         self.overlay = overlay
         self.presence_engine = presence_engine
         self._is_demo = bool(getattr(root, "_demo", False))
+        self.notebook = None
+        self.lang_bar = None
+        self.lang_combo = None
+        self.lang_var = None
+        self.lang_icon_lbl = None
 
         self.top = tk.Toplevel(root)
         self._update_title()
@@ -240,6 +314,14 @@ class MainWindow:
         self.top.configure(bg=BG)
         # 关闭主窗口 = 退出整个程序（悬浮窗一并关闭）
         self.top.protocol("WM_DELETE_WINDOW", self._on_close)
+
+        self._build_ui()
+
+    def _build_ui(self, selected_tab_key="radar", selected_radar_sub=0, selected_presence_sub=0):
+        config = self.config
+        matcher = self.matcher
+        presence_engine = self.presence_engine
+        overlay = self.overlay
 
         self.notebook = ttk.Notebook(self.top)
         self.notebook.pack(fill="both", expand=True, padx=8, pady=8)
@@ -261,10 +343,10 @@ class MainWindow:
             self.radar_notebook, config, matcher, self.apply_hooks,
             on_rules_changed=self._on_rules_imported,
         )
-        self.radar_notebook.add(self.rule_editor, text=" 规则 ")
-        self.radar_notebook.add(self.status_tab, text=" 房间 ")
-        self.radar_notebook.add(self.plugins_tab, text=" 插件 ")
-        self.radar_notebook.add(self.radar_settings_tab, text=" 雷达设置 ")
+        self.radar_notebook.add(self.rule_editor, text=" %s " % t("tab.radar.rules"))
+        self.radar_notebook.add(self.status_tab, text=" %s " % t("tab.radar.room"))
+        self.radar_notebook.add(self.plugins_tab, text=" %s " % t("tab.radar.plugins"))
+        self.radar_notebook.add(self.radar_settings_tab, text=" %s " % t("tab.radar.settings"))
         self.radar_notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
 
         # ---- 2. 状态切换 & 3. 提醒 ----
@@ -280,11 +362,11 @@ class MainWindow:
                     get_api=lambda: self.matcher.api,
                 )
             except ImportError:
-                self.presence_tab = self._build_placeholder("状态切换模块初始化中…")
-                self.reminder_tab = self._build_placeholder("提醒模块初始化中…")
+                self.presence_tab = self._build_placeholder(t("tab.placeholder.presence"))
+                self.reminder_tab = self._build_placeholder(t("tab.placeholder.reminder"))
         else:
-            self.presence_tab = self._build_placeholder("状态切换模块初始化中…")
-            self.reminder_tab = self._build_placeholder("提醒模块初始化中…")
+            self.presence_tab = self._build_placeholder(t("tab.placeholder.presence"))
+            self.reminder_tab = self._build_placeholder(t("tab.placeholder.reminder"))
 
         # ---- 4. 配置文件（多套规则方案：仅涵盖雷达/状态切换/提醒规则） ----
         self.profiles_tab = ProfilesTab(
@@ -299,22 +381,149 @@ class MainWindow:
         )
         self.settings_tab = self.general_settings_tab
 
-        self.notebook.add(self.radar_tab, text=" 雷达 ")
-        self.notebook.add(self.presence_tab, text=" 状态切换 ")
-        self.notebook.add(self.reminder_tab, text=" 提醒 ")
-        self.notebook.add(self.profiles_tab, text=" 配置文件 ")
-        self.notebook.add(self.general_settings_tab, text=" 通用设置 ")
+        self.notebook.add(self.radar_tab, text=" %s " % t("tab.radar"))
+        self.notebook.add(self.presence_tab, text=" %s " % t("tab.presence"))
+        self.notebook.add(self.reminder_tab, text=" %s " % t("tab.reminder"))
+        self.notebook.add(self.profiles_tab, text=" %s " % t("tab.profiles"))
+        self.notebook.add(self.general_settings_tab, text=" %s " % t("tab.general"))
         self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
 
+        # ---- 右上角语言选择器（顶层 Tab 行最右侧：线框地球图标 + 语言下拉框） ----
+        self._build_language_bar()
+
+        # 恢复切换前的选项卡
+        self.select_tab(selected_tab_key)
+        try:
+            r_tabs = self.radar_notebook.tabs()
+            if 0 <= selected_radar_sub < len(r_tabs):
+                self.radar_notebook.select(r_tabs[selected_radar_sub])
+        except Exception:
+            pass
+        if hasattr(self.presence_tab, "sub_notebook"):
+            try:
+                p_tabs = self.presence_tab.sub_notebook.tabs()
+                if 0 <= selected_presence_sub < len(p_tabs):
+                    self.presence_tab.sub_notebook.select(p_tabs[selected_presence_sub])
+            except Exception:
+                pass
+
+    def _build_language_bar(self):
+        self.lang_bar = tk.Frame(self.top, bg=BG)
+        globe_img = theme.globe_icon_image(self.top, size=17, color=FG_DIM)
+        if globe_img is not None:
+            self.lang_icon_lbl = tk.Label(self.lang_bar, image=globe_img, bg=BG)
+            self.lang_icon_lbl._globe_ref = globe_img
+        else:
+            self.lang_icon_lbl = tk.Label(self.lang_bar, text="🌐", bg=BG, fg=FG_DIM, font=(theme.FONT, 10))
+        self.lang_icon_lbl.pack(side="left", padx=(0, theme.px(5)))
+
+        cur_code = i18n.get_language()
+        cur_name = i18n.LANGUAGE_NAMES.get(cur_code, i18n.LANGUAGE_NAMES[i18n.DEFAULT_LANGUAGE])
+        self.lang_var = tk.StringVar(value=cur_name)
+        lang_values = [name for _, name in i18n.SUPPORTED_LANGUAGES]
+        self.lang_combo = ttk.Combobox(
+            self.lang_bar,
+            textvariable=self.lang_var,
+            values=lang_values,
+            width=9,
+            state="readonly",
+        )
+        self.lang_combo.pack(side="left")
+        self.lang_combo.bind("<<ComboboxSelected>>", self._on_language_selected)
+
+        tip_text = t("app.lang_tooltip")
+        for w in (self.lang_bar, self.lang_icon_lbl, self.lang_combo):
+            theme.add_tooltip(w, tip_text)
+
+        self.lang_bar.place(relx=1.0, x=-theme.px(12), y=theme.px(11), anchor="ne")
+        self.lang_bar.lift()
+
+    def _current_tab_state(self):
+        tab_key = "radar"
+        radar_sub = 0
+        pres_sub = 0
+        if self.notebook is not None:
+            try:
+                cur = self.notebook.select()
+                mapping = (
+                    ("radar", self.radar_tab),
+                    ("presence", self.presence_tab),
+                    ("reminder", self.reminder_tab),
+                    ("profiles", self.profiles_tab),
+                    ("general", self.general_settings_tab),
+                )
+                for key, frame in mapping:
+                    if str(frame) == cur:
+                        tab_key = key
+                        break
+            except Exception:
+                pass
+        if hasattr(self, "radar_notebook"):
+            try:
+                radar_sub = self.radar_notebook.index(self.radar_notebook.select())
+            except Exception:
+                pass
+        if hasattr(self, "presence_tab") and hasattr(self.presence_tab, "sub_notebook"):
+            try:
+                pres_sub = self.presence_tab.sub_notebook.index(self.presence_tab.sub_notebook.select())
+            except Exception:
+                pass
+        return tab_key, radar_sub, pres_sub
+
+    def _on_language_selected(self, _event=None):
+        chosen = self.lang_var.get() if self.lang_var is not None else ""
+        code = i18n.normalize_language(chosen)
+        if code:
+            self.set_language(code)
+
+    def set_language(self, lang_code):
+        """切换界面语言：持久化用户选择，刷新主面板与悬浮窗，不改动已保存的规则文本。"""
+        code = i18n.normalize_language(lang_code)
+        if not code:
+            return
+        self.config.set(code, "ui", "language")
+        if code == i18n.get_language():
+            if self.lang_var is not None:
+                self.lang_var.set(i18n.LANGUAGE_NAMES[code])
+            return
+
+        self._flush_all_rule_editors()
+        tab_key, radar_sub, pres_sub = self._current_tab_state()
+        i18n.set_language(code)
+
+        if self.lang_bar is not None:
+            try:
+                self.lang_bar.destroy()
+            except Exception:
+                pass
+            self.lang_bar = None
+        if self.notebook is not None:
+            try:
+                self.notebook.destroy()
+            except Exception:
+                pass
+            self.notebook = None
+        self._build_ui(
+            selected_tab_key=tab_key,
+            selected_radar_sub=radar_sub,
+            selected_presence_sub=pres_sub,
+        )
+        self._update_title()
+        if self.overlay is not None and hasattr(self.overlay, "apply_language"):
+            try:
+                self.overlay.apply_language()
+            except Exception:
+                pass
+
     def _update_title(self):
-        pname = "默认"
+        pname = t("default_rules.profile_name")
         if hasattr(self.config, "get_active_rule_profile"):
             active = self.config.get_active_rule_profile()
             if active and active.get("name"):
                 pname = active["name"]
-        title = "VRC 社交助手 · [%s]" % pname
+        title = "%s · [%s]" % (t("app.name"), pname)
         if self._is_demo:
-            title += "（演示模式）"
+            title += t("app.demo_suffix")
         self.top.title(title)
 
     def _build_placeholder(self, text):
@@ -454,17 +663,21 @@ class RuleEditor(ttk.Frame):
         # 第 2 行：当前选中规则操作栏
         action_bar = ttk.Frame(self)
         action_bar.pack(fill="x", pady=(0, 6))
-        btn(action_bar, "复制", self._copy_rule).pack(side="left")
-        btn(action_bar, "删除", self._delete).pack(side="left", padx=(4, 0))
-        btn(action_bar, "上移", lambda: self._move(-1)).pack(side="left", padx=(12, 0))
-        btn(action_bar, "下移", lambda: self._move(1)).pack(side="left", padx=(4, 0))
+        btn(action_bar, t("common.copy"), self._copy_rule).pack(side="left")
+        btn(action_bar, t("common.delete"), self._delete).pack(side="left", padx=(4, 0))
+        btn(action_bar, t("common.move_up"), lambda: self._move(-1)).pack(side="left", padx=(12, 0))
+        btn(action_bar, t("common.move_down"), lambda: self._move(1)).pack(side="left", padx=(4, 0))
         self.rule_count_lbl = ttk.Label(action_bar, text="", style="Dim.TLabel")
         self.rule_count_lbl.pack(side="right")
 
         columns = ("enabled", "name", "type", "summary")
         self.tree = ttk.Treeview(self, columns=columns, show="headings", height=7, selectmode="browse")
-        for col, text, width in (("enabled", "启用", theme.px(46)), ("name", "名称", theme.px(200)),
-                                 ("type", "类型", theme.px(70)), ("summary", "内容", theme.px(310))):
+        for col, text, width in (
+            ("enabled", t("rule_editor.col.enabled"), 44),
+            ("name", t("rule_editor.col.name"), 140),
+            ("type", t("rule_editor.col.type"), 70),
+            ("summary", t("rule_editor.col.summary"), 220),
+        ):
             self.tree.heading(col, text=text)
             self.tree.column(col, width=width, anchor="w")
         self.tree.pack(fill="x")
@@ -517,7 +730,7 @@ class RuleEditor(ttk.Frame):
         if hasattr(self, "rule_count_lbl"):
             rules = self._rules()
             enabled_cnt = sum(1 for r in rules if r.get("enabled", True))
-            self.rule_count_lbl.config(text="共 %d 条（%d 启用）" % (len(rules), enabled_cnt))
+            self.rule_count_lbl.config(text=t("rule_editor.rule_count", total=len(rules), enabled=enabled_cnt))
 
     def _refresh_tree_item(self, rule):
         iid = rule.get("id")
@@ -580,21 +793,21 @@ class RuleEditor(ttk.Frame):
             return
         self.add_bar.clear()
         builtin_specs = (
-            ("＋关键词", KEYWORD),
-            ("＋正则", REGEX),
-            ("＋语言", LANGUAGE),
-            ("＋AI", LLM),
-            ("＋排除", EXCLUDE),
-            ("＋共同好友", MUTUAL),
+            (t("rule_editor.add_keyword"), KEYWORD),
+            (t("rule_editor.add_regex"), REGEX),
+            (t("rule_editor.add_language"), LANGUAGE),
+            (t("rule_editor.add_llm"), LLM),
+            (t("rule_editor.add_exclude"), EXCLUDE),
+            (t("rule_editor.add_mutual"), MUTUAL),
         )
         for label, rtype in builtin_specs:
-            self.add_bar.add(btn(self.add_bar, label, lambda t=rtype: self._add(t)))
+            self.add_bar.add(btn(self.add_bar, label, lambda rt=rtype: self._add(rt)))
         pm = getattr(self.matcher, "plugin_manager", None) if self.matcher else None
         if pm:
             for idx, rt in enumerate(pm.get_available_rule_types()):
-                name = rt.get("name") or "插件规则"
+                name = rt.get("name") or t("rule_type.plugin")
                 self.add_bar.add(
-                    btn(self.add_bar, "＋" + name, lambda t=rt: self._add_plugin_rule(t)),
+                    btn(self.add_bar, "+ " + name, lambda r=rt: self._add_plugin_rule(r)),
                     gap_before=6 if idx == 0 else 0,
                 )
         self.add_bar.relayout()
@@ -605,7 +818,7 @@ class RuleEditor(ttk.Frame):
             "id": self.config.new_rule_id(),
             "type": rt.get("type", "plugin"),
             "plugin_id": rt.get("plugin_id", ""),
-            "name": rt.get("default_name") or rt.get("name") or "新插件规则",
+            "name": rt.get("default_name") or rt.get("name") or t("rule_editor.new.plugin"),
             "color": rt.get("default_color") or "#ffd700",
             "enabled": True,
         }
@@ -632,13 +845,13 @@ class RuleEditor(ttk.Frame):
     def _add(self, rule_type):
         rules = self._rules()
         defaults = {
-            KEYWORD: {"name": "新关键词规则", "keywords": [], "mode": "any", "fields": ["bio"]},
-            REGEX: {"name": "新正则规则", "pattern": "", "fields": ["bio", "bioLinks"]},
-            LANGUAGE: {"name": "新语言规则", "languages": [], "mode": "any"},
-            LLM: {"name": "新AI规则", "prompt": ""},
-            EXCLUDE: {"name": "排除规则", "exclude_self": True, "exclude_friends": False,
+            KEYWORD: {"name": t("rule_editor.new.keyword"), "keywords": [], "mode": "any", "fields": ["bio"]},
+            REGEX: {"name": t("rule_editor.new.regex"), "pattern": "", "fields": ["bio", "bioLinks"]},
+            LANGUAGE: {"name": t("rule_editor.new.language"), "languages": [], "mode": "any"},
+            LLM: {"name": t("rule_editor.new.llm"), "prompt": ""},
+            EXCLUDE: {"name": t("rule_editor.new.exclude"), "exclude_self": True, "exclude_friends": False,
                       "users": []},
-            MUTUAL: {"name": "新共同好友规则", "operator": ">=", "count": 5,
+            MUTUAL: {"name": t("rule_editor.new.mutual"), "operator": ">=", "count": 5,
                      "limit_users": False, "users": []},
         }
         rule = {"id": self.config.new_rule_id(), "type": rule_type, "enabled": True,
@@ -653,7 +866,7 @@ class RuleEditor(ttk.Frame):
         import copy
         new_rule = copy.deepcopy(rule)
         new_rule["id"] = self.config.new_rule_id()
-        new_rule["name"] = rule.get("name", "") + " 副本"
+        new_rule["name"] = rule.get("name", "") + t("common.copy_suffix")
         rules = self._rules()
         rules.insert(rules.index(rule) + 1, new_rule)
         self._save_rules(rules, select_id=new_rule["id"])
@@ -703,7 +916,7 @@ class RuleEditor(ttk.Frame):
         err_label = ttk.Label(form, text="")
         row = 0
 
-        ttk.Label(form, text="名称").grid(row=row, column=0, sticky="e", padx=(0, 6), pady=4)
+        ttk.Label(form, text=t("rule_editor.label.name")).grid(row=row, column=0, sticky="e", padx=(0, 6), pady=4)
         name_var = tk.StringVar(value=rule.get("name", ""))
         name_entry = ttk.Entry(form, textvariable=name_var, width=18)
         name_entry.grid(row=row, column=1, sticky="w", pady=4)
@@ -722,7 +935,7 @@ class RuleEditor(ttk.Frame):
             sw.pack_propagate(False)
             swatches.append((sw, c))
             sw.bind("<Button-1>", lambda e, cc=c: pick(cc))
-        theme.add_tooltip(color_frame, "标签颜色：点选应用；再点一次已选颜色恢复自动取色")
+        theme.add_tooltip(color_frame, t("rule_editor.tooltip.color"))
 
         def repaint_color():
             for sw, c in swatches:
@@ -739,7 +952,7 @@ class RuleEditor(ttk.Frame):
         repaint_color()
 
         enabled_var = tk.BooleanVar(value=rule.get("enabled", True))
-        ttk.Checkbutton(form, text="启用", variable=enabled_var, command=lambda: flush_now()).grid(
+        ttk.Checkbutton(form, text=t("common.enabled"), variable=enabled_var, command=lambda: flush_now()).grid(
             row=row, column=3, sticky="w", padx=(12, 0), pady=4)
         row += 1
 
@@ -754,7 +967,7 @@ class RuleEditor(ttk.Frame):
 
         if rule.get("type") == KEYWORD:
             keywords = list(rule.get("keywords") or [])
-            ttk.Label(form, text="关键词（逐条管理）").grid(row=row, column=0, sticky="ne", padx=(0, 6), pady=4)
+            ttk.Label(form, text=t("rule_editor.label.keywords")).grid(row=row, column=0, sticky="ne", padx=(0, 6), pady=4)
             kw_box = ttk.Frame(form)
             kw_box.grid(row=row, column=1, columnspan=2, sticky="nsew", pady=4)
 
@@ -782,7 +995,7 @@ class RuleEditor(ttk.Frame):
                 if not k:
                     return
                 if k in keywords:
-                    err_label.config(text="关键词已存在：%s" % short_text(k, 12), foreground=WARN)
+                    err_label.config(text=t("rule_editor.err.kw_exists", kw=short_text(k, 12)), foreground=WARN)
                     return
                 keywords.append(k)
                 kw_listbox.insert("end", k)
@@ -796,28 +1009,28 @@ class RuleEditor(ttk.Frame):
                     kw_listbox.delete(i)
                 flush_now()
 
-            btn(kw_tools, "添加", add_kw).pack(fill="x", pady=(6, 0))
-            btn(kw_tools, "删除选中", del_kw).pack(fill="x", pady=(4, 0))
+            btn(kw_tools, t("common.add"), add_kw).pack(fill="x", pady=(6, 0))
+            btn(kw_tools, t("common.remove_selected"), del_kw).pack(fill="x", pady=(4, 0))
             new_kw_entry.bind("<Return>", add_kw)
             kw_listbox.bind("<Double-Button-1>", del_kw)
-            theme.add_tooltip(new_kw_entry, "输入关键词后按回车或点\"添加\"")
-            theme.add_tooltip(kw_listbox, "双击条目可删除")
+            theme.add_tooltip(new_kw_entry, t("rule_editor.tooltip.new_kw"))
+            theme.add_tooltip(kw_listbox, t("rule_editor.tooltip.kw_list"))
             row += 1
-            ttk.Label(form, text="匹配方式").grid(row=row, column=0, sticky="e", padx=(0, 6), pady=4)
+            ttk.Label(form, text=t("rule_editor.label.match_mode")).grid(row=row, column=0, sticky="e", padx=(0, 6), pady=4)
             mode_var = tk.StringVar(value=rule.get("mode", "any"))
             mode_box = ttk.Frame(form)
             mode_box.grid(row=row, column=1, columnspan=2, sticky="w", pady=4)
-            ttk.Radiobutton(mode_box, text="命中任一", variable=mode_var, value="any",
+            ttk.Radiobutton(mode_box, text=t("rule_editor.mode.any"), variable=mode_var, value="any",
                             command=lambda: flush_now()).pack(side="left")
-            ttk.Radiobutton(mode_box, text="全部命中", variable=mode_var, value="all",
+            ttk.Radiobutton(mode_box, text=t("rule_editor.mode.all"), variable=mode_var, value="all",
                             command=lambda: flush_now()).pack(side="left", padx=(10, 0))
             row += 1
         elif rule.get("type") == REGEX:
-            ttk.Label(form, text="正则表达式").grid(row=row, column=0, sticky="e", padx=(0, 6), pady=4)
+            ttk.Label(form, text=t("rule_editor.label.regex")).grid(row=row, column=0, sticky="e", padx=(0, 6), pady=4)
             pattern_var = tk.StringVar(value=rule.get("pattern", ""))
             ttk.Entry(form, textvariable=pattern_var, width=42).grid(row=row, column=1, columnspan=2, sticky="we", pady=4)
             row += 1
-            ttk.Label(form, text="测试文本").grid(row=row, column=0, sticky="e", padx=(0, 6), pady=4)
+            ttk.Label(form, text=t("rule_editor.label.test_text")).grid(row=row, column=0, sticky="e", padx=(0, 6), pady=4)
             test_var = tk.StringVar()
             ttk.Entry(form, textvariable=test_var, width=42).grid(row=row, column=1, columnspan=2, sticky="we", pady=4)
             row += 1
@@ -830,20 +1043,20 @@ class RuleEditor(ttk.Frame):
                 try:
                     compiled = re.compile(pattern, re.IGNORECASE)
                 except re.error as exc:
-                    test_result.config(text="正则错误：%s（错误时该规则不会命中任何玩家）" % exc, foreground=WARN)
+                    test_result.config(text=t("rule_editor.regex.error", err=exc), foreground=WARN)
                     return
                 m = compiled.search(test_var.get())
                 if not test_var.get():
-                    test_result.config(text="在测试文本里输入一段简介试试", foreground=FG_DIM)
+                    test_result.config(text=t("rule_editor.regex.prompt"), foreground=FG_DIM)
                 elif m:
-                    test_result.config(text="命中：%s" % m.group(0), foreground=OK)
+                    test_result.config(text=t("rule_editor.regex.matched", text=m.group(0)), foreground=OK)
                 else:
-                    test_result.config(text="未命中", foreground=FG_DIM)
+                    test_result.config(text=t("rule_editor.regex.unmatched"), foreground=FG_DIM)
 
             pattern_var.trace_add("write", lambda *_: (update_test(), queue()))
             test_var.trace_add("write", update_test)
         elif rule.get("type") == LLM:
-            ttk.Label(form, text="判断要求（发给大模型）").grid(row=row, column=0, sticky="ne", padx=(0, 6), pady=4)
+            ttk.Label(form, text=t("rule_editor.label.prompt")).grid(row=row, column=0, sticky="ne", padx=(0, 6), pady=4)
             prompt_text = tk.Text(form, height=5, wrap="word", bg=BG_INPUT, fg=FG,
                                   insertbackground=FG, selectbackground="#34435c", selectforeground=FG,
                                   relief="flat", padx=6, pady=4,
@@ -860,14 +1073,14 @@ class RuleEditor(ttk.Frame):
             row += 1
         elif rule.get("type") == EXCLUDE:
             self_var = tk.BooleanVar(value=rule.get("exclude_self", False))
-            ttk.Checkbutton(form, text="排除自己（游戏客户端登录的玩家）", variable=self_var,
+            ttk.Checkbutton(form, text=t("rule_editor.exclude.self"), variable=self_var,
                             command=lambda: flush_now()).grid(row=row, column=1, sticky="w", pady=4)
             row += 1
             friends_var = tk.BooleanVar(value=rule.get("exclude_friends", False))
-            ttk.Checkbutton(form, text="排除好友（Cookie 账号的好友）", variable=friends_var,
+            ttk.Checkbutton(form, text=t("rule_editor.exclude.friends"), variable=friends_var,
                             command=lambda: flush_now()).grid(row=row, column=1, sticky="w", pady=4)
             row += 1
-            ttk.Label(form, text="排除名单（按 uid）").grid(row=row, column=0, sticky="ne", padx=(0, 6), pady=4)
+            ttk.Label(form, text=t("rule_editor.exclude.list")).grid(row=row, column=0, sticky="ne", padx=(0, 6), pady=4)
             list_row = row
             users = [dict(u) for u in (rule.get("users") or [])]
             kw_box = ttk.Frame(form)
@@ -906,25 +1119,25 @@ class RuleEditor(ttk.Frame):
                     if not uid:
                         return
                     if any(u.get("user_id") == uid for u in users):
-                        err_label.config(text="已在名单里：%s" % short_text(
-                            user.get("displayName", ""), 12), foreground=WARN)
+                        err_label.config(text=t("rule_editor.err.user_exists", name=short_text(
+                            user.get("displayName", ""), 12)), foreground=WARN)
                         return
                     users.append({"user_id": uid, "name": user.get("displayName", "")})
                     render_users()
                     err_label.config(text="")
                     flush_now()
 
-                UserSearchDialog(self, self.get_api, on_pick, title="搜索玩家加入排除名单")
+                UserSearchDialog(self, self.get_api, on_pick, title=t("rule_editor.exclude.search_title"))
 
             tools = ttk.Frame(kw_box)
             tools.pack(side="left", fill="y", padx=(8, 0))
-            btn(tools, "搜索添加…", search_add).pack(fill="x", pady=(6, 0))
-            btn(tools, "删除选中", del_user).pack(fill="x", pady=(4, 0))
+            btn(tools, t("common.search_add"), search_add).pack(fill="x", pady=(6, 0))
+            btn(tools, t("common.remove_selected"), del_user).pack(fill="x", pady=(4, 0))
             users_listbox.bind("<Double-Button-1>", del_user)
-            theme.add_tooltip(users_listbox, "双击条目可从名单移除")
+            theme.add_tooltip(users_listbox, t("rule_editor.tooltip.user_list"))
             row += 1
         elif rule.get("type") == MUTUAL:
-            ttk.Label(form, text="共同好友数量").grid(row=row, column=0, sticky="e", padx=(0, 6), pady=4)
+            ttk.Label(form, text=t("rule_editor.mutual.count")).grid(row=row, column=0, sticky="e", padx=(0, 6), pady=4)
             op_box = ttk.Frame(form)
             op_box.grid(row=row, column=1, columnspan=2, sticky="w", pady=4)
             op_var = tk.StringVar(value=OP_TO_DISPLAY.get(rule.get("operator", ">="), "≥"))
@@ -932,14 +1145,16 @@ class RuleEditor(ttk.Frame):
                          width=4, state="readonly").pack(side="left")
             count_var = tk.StringVar(value=str(rule.get("count", 5)))
             ttk.Entry(op_box, textvariable=count_var, width=8).pack(side="left", padx=(8, 0))
-            ttk.Label(op_box, text="人", style="Dim.TLabel").pack(side="left", padx=(4, 0))
+            unit_m = t("rule_editor.mutual.unit")
+            if unit_m:
+                ttk.Label(op_box, text=unit_m, style="Dim.TLabel").pack(side="left", padx=(4, 0))
             hint_lbl = ttk.Label(op_box, text="", style="Dim.TLabel")
             hint_lbl.pack(side="left", padx=(4, 0))
             op_var.trace_add("write", lambda *_: flush_now())
             count_var.trace_add("write", lambda *_: queue())
             row += 1
 
-            ttk.Label(form, text="💡 提示：规则名称支持 {count} 占位符（如「共同好友({count})」），悬浮窗将自动显示实际好友数",
+            ttk.Label(form, text=t("rule_editor.mutual.placeholder_tip"),
                       style="Dim.TLabel").grid(row=row, column=1, columnspan=2, sticky="w", pady=(0, 4))
             row += 1
 
@@ -951,20 +1166,20 @@ class RuleEditor(ttk.Frame):
 
             def update_limit_ui():
                 if limit_users_var.get():
-                    hint_lbl.config(text="（仅统计指定名单中属于对方公开共同好友的人数）")
+                    hint_lbl.config(text=t("rule_editor.mutual.hint_limited"))
                     users_frame.grid(row=list_row, column=0, columnspan=3, sticky="nsew", pady=(2, 4))
                 else:
-                    hint_lbl.config(text="（与 Cookie 账号的共同好友，不含共同群组；对方隐藏的共同好友也计入）")
+                    hint_lbl.config(text=t("rule_editor.mutual.hint_all"))
                     users_frame.grid_remove()
 
-            ttk.Checkbutton(form, text="仅从指定名单中筛选共同好友（只看与对方的共同好友是否属于所选名单）",
+            ttk.Checkbutton(form, text=t("rule_editor.mutual.limit_chk"),
                             variable=limit_users_var,
                             command=lambda: (update_limit_ui(), flush_now())).grid(
                                 row=row, column=1, columnspan=2, sticky="w", pady=4)
             row += 1
 
             # 构建指定共同好友名单管理面板
-            ttk.Label(users_frame, text="指定共同好友名单\n（按 uid）").grid(
+            ttk.Label(users_frame, text=t("rule_editor.mutual.limit_list")).grid(
                 row=0, column=0, sticky="ne", padx=(0, 6), pady=4)
             kw_box = ttk.Frame(users_frame)
             kw_box.grid(row=0, column=1, columnspan=2, sticky="nsew", pady=4)
@@ -1001,24 +1216,24 @@ class RuleEditor(ttk.Frame):
                     if not uid:
                         return
                     if any(u.get("user_id") == uid for u in mutual_users):
-                        err_label.config(text="已在名单里：%s" % short_text(
-                            user.get("displayName", ""), 12), foreground=WARN)
+                        err_label.config(text=t("rule_editor.err.user_exists", name=short_text(
+                            user.get("displayName", ""), 12)), foreground=WARN)
                         return
                     mutual_users.append({"user_id": uid, "name": user.get("displayName", "")})
                     render_m_users()
                     err_label.config(text="")
                     flush_now()
 
-                UserSearchDialog(self, self.get_api, on_pick, title="搜索玩家加入指定共同好友名单")
+                UserSearchDialog(self, self.get_api, on_pick, title=t("rule_editor.mutual.search_title"))
 
             tools = ttk.Frame(kw_box)
             tools.pack(side="left", fill="y", padx=(8, 0))
-            btn(tools, "搜索添加…", search_add_m).pack(fill="x", pady=(4, 0))
-            btn(tools, "删除选中", del_m_user).pack(fill="x", pady=(4, 0))
+            btn(tools, t("common.search_add"), search_add_m).pack(fill="x", pady=(4, 0))
+            btn(tools, t("common.remove_selected"), del_m_user).pack(fill="x", pady=(4, 0))
             m_listbox.bind("<Double-Button-1>", del_m_user)
-            theme.add_tooltip(m_listbox, "双击条目可从名单移除")
+            theme.add_tooltip(m_listbox, t("rule_editor.tooltip.user_list"))
 
-            ttk.Label(users_frame, text="（注：仅可比对对方公开可见的共同好友；若对方在隐私设置中隐藏了共同好友列表则无法比对）",
+            ttk.Label(users_frame, text=t("rule_editor.mutual.privacy_note"),
                       style="Dim.TLabel").grid(row=1, column=1, columnspan=2, sticky="w", pady=(2, 0))
             users_frame.columnconfigure(1, weight=1)
 
@@ -1032,7 +1247,7 @@ class RuleEditor(ttk.Frame):
                     seen_init.add(c)
                     selected_langs.append(c)
 
-            ttk.Label(form, text="语言列表").grid(row=row, column=0, sticky="ne", padx=(0, 6), pady=4)
+            ttk.Label(form, text=t("rule_editor.lang.list")).grid(row=row, column=0, sticky="ne", padx=(0, 6), pady=4)
             lang_box = ttk.Frame(form)
             lang_box.grid(row=row, column=1, columnspan=3, sticky="nsew", pady=4)
             lang_box.columnconfigure(0, weight=2)
@@ -1042,7 +1257,7 @@ class RuleEditor(ttk.Frame):
             # 左列：已选语言
             sel_head = ttk.Frame(lang_box)
             sel_head.grid(row=0, column=0, sticky="we", pady=(0, 4))
-            sel_title = ttk.Label(sel_head, text="已选语言（%d）" % len(selected_langs), style="Dim.TLabel")
+            sel_title = ttk.Label(sel_head, text=t("rule_editor.lang.selected", count=len(selected_langs)), style="Dim.TLabel")
             sel_title.pack(side="left")
 
             sel_wrap = ttk.Frame(lang_box)
@@ -1067,7 +1282,7 @@ class RuleEditor(ttk.Frame):
             search_var = tk.StringVar()
             search_entry = ttk.Entry(avail_head, textvariable=search_var, width=18)
             search_entry.pack(side="left", fill="x", expand=True)
-            theme.add_tooltip(search_entry, "输入中文名、语言原名或 3 字母代码筛选（如：日语 / 日本語 / jpn / 粤语 / zxx）")
+            theme.add_tooltip(search_entry, t("rule_editor.lang.search_tip"))
 
             avail_wrap = ttk.Frame(lang_box)
             avail_wrap.grid(row=1, column=2, sticky="nsew")
@@ -1088,7 +1303,7 @@ class RuleEditor(ttk.Frame):
 
             def render_lang_lists(*_):
                 catalog = get_spoken_languages()
-                sel_title.config(text="已选语言（%d）" % len(selected_langs))
+                sel_title.config(text=t("rule_editor.lang.selected", count=len(selected_langs)))
                 sel_listbox.delete(0, "end")
                 for c in selected_langs:
                     sel_listbox.insert("end", language_picker_label(c, catalog=catalog))
@@ -1136,7 +1351,7 @@ class RuleEditor(ttk.Frame):
                 if refresh_btn is not None:
                     refresh_btn.config(state="disabled")
                 if not quiet:
-                    sync_status.config(text="正在从 VRChat API (/config) 获取最新语言列表…", foreground=FG_DIM)
+                    sync_status.config(text=t("rule_editor.lang.syncing"), foreground=FG_DIM)
 
                 api_obj = self.get_api()
 
@@ -1151,12 +1366,12 @@ class RuleEditor(ttk.Frame):
                         render_lang_lists()
                         if ok:
                             sync_status.config(
-                                text="已从 VRChat API (/config) 同步 %d 种可选语言" % len(opts),
+                                text=t("rule_editor.lang.synced", count=len(opts)),
                                 foreground=OK if not quiet else FG_DIM,
                             )
                         elif not quiet:
                             sync_status.config(
-                                text="API 获取失败（%s），继续使用内置 %d 种语言" % (err_msg or "网络错误", len(opts)),
+                                text=t("rule_editor.lang.sync_failed", err=err_msg or "network error", count=len(opts)),
                                 foreground=WARN,
                             )
 
@@ -1167,24 +1382,24 @@ class RuleEditor(ttk.Frame):
 
                 threading.Thread(target=worker, daemon=True, name="FetchLanguages").start()
 
-            refresh_btn = btn(avail_head, "刷新列表", lambda: refresh_langs_from_api(quiet=False))
+            refresh_btn = btn(avail_head, t("rule_editor.lang.refresh"), lambda: refresh_langs_from_api(quiet=False))
             refresh_btn.pack(side="left", padx=(6, 0))
-            theme.add_tooltip(refresh_btn, "从 VRChat 公开接口 GET /api/1/config 同步最新支持的语言列表（无需 Cookie）")
+            theme.add_tooltip(refresh_btn, t("rule_editor.lang.refresh_tip"))
 
-            btn(mid_btns, "← 添加", add_selected_langs).pack(fill="x", pady=(0, 4))
-            btn(mid_btns, "移除 →", remove_selected_langs).pack(fill="x")
+            btn(mid_btns, t("rule_editor.lang.add_btn"), add_selected_langs).pack(fill="x", pady=(0, 4))
+            btn(mid_btns, t("rule_editor.lang.remove_btn"), remove_selected_langs).pack(fill="x")
 
             avail_listbox.bind("<Double-Button-1>", add_selected_langs)
             sel_listbox.bind("<Double-Button-1>", remove_selected_langs)
-            theme.add_tooltip(avail_listbox, "双击或点「← 添加」将语言加入筛选条件")
-            theme.add_tooltip(sel_listbox, "双击或点「移除 →」移除已选语言")
+            theme.add_tooltip(avail_listbox, t("rule_editor.lang.avail_tip"))
+            theme.add_tooltip(sel_listbox, t("rule_editor.lang.sel_tip"))
             search_var.trace_add("write", render_lang_lists)
 
             catalog_now = get_spoken_languages()
             if is_synced_from_api():
-                sync_status.config(text="已从 VRChat API (/config) 同步 %d 种可选语言" % len(catalog_now))
+                sync_status.config(text=t("rule_editor.lang.synced", count=len(catalog_now)))
             else:
-                sync_status.config(text="当前内置 %d 种可选语言（可点「刷新列表」从 VRChat API 同步）" % len(catalog_now))
+                sync_status.config(text=t("rule_editor.lang.builtin_info", count=len(catalog_now)))
             render_lang_lists()
 
             # 首次打开语言规则且已有 API 对象时静默同步一次（离线/测试 api=None 不发网络请求）
@@ -1192,24 +1407,24 @@ class RuleEditor(ttk.Frame):
                 refresh_langs_from_api(quiet=True)
 
             row += 1
-            ttk.Label(form, text="匹配方式").grid(row=row, column=0, sticky="e", padx=(0, 6), pady=4)
+            ttk.Label(form, text=t("rule_editor.label.match_mode")).grid(row=row, column=0, sticky="e", padx=(0, 6), pady=4)
             mode_var = tk.StringVar(value=rule.get("mode", "any"))
             mode_box = ttk.Frame(form)
             mode_box.grid(row=row, column=1, columnspan=3, sticky="w", pady=4)
-            ttk.Radiobutton(mode_box, text="命中任一（资料含所选任一语言）", variable=mode_var, value="any",
+            ttk.Radiobutton(mode_box, text=t("rule_editor.lang.mode_any"), variable=mode_var, value="any",
                             command=lambda: flush_now()).pack(side="left")
-            ttk.Radiobutton(mode_box, text="全部命中（资料同时含全部所选语言）", variable=mode_var, value="all",
+            ttk.Radiobutton(mode_box, text=t("rule_editor.lang.mode_all"), variable=mode_var, value="all",
                             command=lambda: flush_now()).pack(side="left", padx=(10, 0))
             row += 1
 
         if rule.get("type") in (KEYWORD, REGEX):
-            ttk.Label(form, text="匹配范围").grid(row=row, column=0, sticky="e", padx=(0, 6), pady=4)
+            ttk.Label(form, text=t("rule_editor.label.fields")).grid(row=row, column=0, sticky="e", padx=(0, 6), pady=4)
             fields_box = ttk.Frame(form)
             fields_box.grid(row=row, column=1, columnspan=2, sticky="w", pady=4)
             for field_name in ALL_FIELDS:
                 var = tk.BooleanVar(value=field_name in (rule.get("fields") or ["bio"]))
                 field_vars[field_name] = var
-                ttk.Checkbutton(fields_box, text=FIELD_LABELS[field_name], variable=var,
+                ttk.Checkbutton(fields_box, text=field_label(field_name), variable=var,
                                 command=lambda: flush_now()).pack(side="left", padx=(0, 12))
             row += 1
 
@@ -1219,7 +1434,7 @@ class RuleEditor(ttk.Frame):
         if rule.get("type") not in (KEYWORD, REGEX, LLM, EXCLUDE, MUTUAL, LANGUAGE) or rt_def:
             desc = (rt_def.get("description") if rt_def else "") or rule.get("description", "")
             if desc:
-                ttk.Label(form, text="插件说明").grid(row=row, column=0, sticky="ne", padx=(0, 6), pady=4)
+                ttk.Label(form, text=t("rule_editor.label.plugin_desc")).grid(row=row, column=0, sticky="ne", padx=(0, 6), pady=4)
                 ttk.Label(form, text=desc, style="Dim.TLabel", wraplength=theme.px(380), justify="left").grid(
                     row=row, column=1, columnspan=2, sticky="w", pady=4)
                 row += 1
@@ -1251,23 +1466,23 @@ class RuleEditor(ttk.Frame):
             rtype = rule.get("type")
             ttk.Separator(form).grid(row=row, column=0, columnspan=4, sticky="we", pady=(8, 4))
             row += 1
-            ttk.Label(form, text="悬浮窗显示").grid(row=row, column=0, sticky="e", padx=(0, 6), pady=4)
+            ttk.Label(form, text=t("rule_editor.label.overlay_display")).grid(row=row, column=0, sticky="e", padx=(0, 6), pady=4)
             disp_box = ttk.Frame(form)
             disp_box.grid(row=row, column=1, columnspan=3, sticky="w", pady=4)
             mode = rule.get("display") if rule.get("display") in DISPLAY_MODES else DISPLAY_NAME
             display_var = tk.StringVar(value=mode)
-            segmented(disp_box, DISPLAY_OPTIONS[rtype], display_var,
+            segmented(disp_box, display_options(rtype), display_var,
                       on_change=lambda: (update_preview(), flush_now())).pack(side="left")
             row += 1
 
             # 预览：仿悬浮窗的一行（昵称 + 彩色标签），随名称/颜色/关键词/测试文本实时变化
-            ttk.Label(form, text="预览").grid(row=row, column=0, sticky="ne", padx=(0, 6), pady=4)
+            ttk.Label(form, text=t("rule_editor.label.preview")).grid(row=row, column=0, sticky="ne", padx=(0, 6), pady=4)
             prev_wrap = ttk.Frame(form)
             prev_wrap.grid(row=row, column=1, columnspan=3, sticky="we", pady=4)
             prev_card = tk.Frame(prev_wrap, bg=BG, highlightthickness=1,
                                  highlightbackground=BORDER, padx=theme.px(8), pady=theme.px(5))
             prev_card.pack(side="left")
-            tk.Label(prev_card, text="示例玩家", bg=BG, fg=FG,
+            tk.Label(prev_card, text=t("rule_editor.preview.sample_player"), bg=BG, fg=FG,
                      font=(theme.FONT, 10)).pack(side="left")
             prev_chip = tk.Label(prev_card, text="", bg=theme.CHIP_BG, fg=FG,
                                  font=(theme.FONT, 8), padx=5, pady=1)
@@ -1283,22 +1498,22 @@ class RuleEditor(ttk.Frame):
             def sample_hits():
                 """预览用的命中内容：尽量用真实数据（关键词 / 正则测试文本 / 语言），否则用占位词。"""
                 if rtype == KEYWORD and keywords:
-                    return list(keywords), "（以当前关键词为例）"
+                    return list(keywords), t("rule_editor.preview_note.keyword_live")
                 if rtype == LANGUAGE and selected_langs:
-                    return [language_display_name(c) for c in selected_langs], "（以当前所选语言为例）"
+                    return [language_display_name(c) for c in selected_langs], t("rule_editor.preview_note.language_live")
                 if rtype == REGEX and pattern_var is not None and test_var.get():
                     probe = Rule.from_dict({"type": REGEX, "pattern": pattern_var.get(),
                                             "fields": ["bio"]})
                     hits = display_hits(probe, {"bio": test_var.get()})
                     if hits:
-                        return hits, "（以测试文本的匹配结果为例）"
+                        return hits, t("rule_editor.preview_note.regex_live")
                 if rtype == REGEX:
-                    return [DISPLAY_PLACEHOLDER[rtype]], "（示意；在「测试文本」里输入一段简介可预览真实效果）"
+                    return [display_placeholder(rtype)], t("rule_editor.preview_note.regex_demo")
                 if rtype == KEYWORD:
-                    return [DISPLAY_PLACEHOLDER[rtype]], "（示意；添加关键词后按实际关键词预览）"
+                    return [display_placeholder(rtype)], t("rule_editor.preview_note.keyword_demo")
                 if rtype == LANGUAGE:
-                    return [DISPLAY_PLACEHOLDER[rtype]], "（示意；添加语言后按实际语言预览）"
-                return [DISPLAY_PLACEHOLDER[rtype]], "（示意，实际为 AI 给出的理由）"
+                    return [display_placeholder(rtype)], t("rule_editor.preview_note.language_demo")
+                return [display_placeholder(rtype)], t("rule_editor.preview_note.llm_demo")
 
             def update_preview():
                 mode_now = display_var.get()
@@ -1312,8 +1527,7 @@ class RuleEditor(ttk.Frame):
                 color = color_selected["v"] or theme.chip_color(probe.name)
                 prev_chip.config(text=chip_text({"name": probe.name, "label": label}), fg=color)
                 prev_note.config(text=note)
-                hint = DISPLAY_HINTS[mode_now]
-                disp_hint.config(text=hint[rtype] if isinstance(hint, dict) else hint)
+                disp_hint.config(text=display_hint(mode_now, rtype))
 
             if rtype == REGEX:
                 test_var.trace_add("write", lambda *_: update_preview())
@@ -1346,7 +1560,7 @@ class RuleEditor(ttk.Frame):
                     current["mode"] = mode_var.get()
                 current["fields"] = self._chosen_fields(field_vars)
                 if not keywords:
-                    err_label.config(text="还没有关键词，此规则暂不会命中任何玩家", foreground=WARN)
+                    err_label.config(text=t("rule_editor.err.no_keywords"), foreground=WARN)
                 else:
                     err_label.config(text="")
             elif rule.get("type") == REGEX:
@@ -1358,35 +1572,37 @@ class RuleEditor(ttk.Frame):
                     current["prompt"] = p
                     err_label.config(text="")
                 else:
-                    err_label.config(text="判断要求不能为空（暂保留原内容）", foreground=WARN)
+                    err_label.config(text=t("rule_editor.err.no_prompt"), foreground=WARN)
             elif rule.get("type") == EXCLUDE:
                 current["exclude_self"] = bool(self_var.get())
                 current["exclude_friends"] = bool(friends_var.get())
                 current["users"] = list(users)
                 if not (self_var.get() or friends_var.get() or users):
-                    err_label.config(text="还没有选择任何排除条件，此规则不会排除任何人", foreground=WARN)
+                    err_label.config(text=t("rule_editor.err.no_exclude"), foreground=WARN)
                 else:
                     err_label.config(text="")
             elif rule.get("type") == MUTUAL:
                 current["operator"] = OP_FROM_DISPLAY.get(op_var.get(), ">=")
+                bad_count = False
                 try:
                     current["count"] = int(count_var.get())
                     err_label.config(text="")
                 except ValueError:
-                    err_label.config(text="数量需为整数（暂保留原值 %s）" % current.get("count", 5),
+                    bad_count = True
+                    err_label.config(text=t("rule_editor.err.invalid_count", count=current.get("count", 5)),
                                      foreground=WARN)
                 current["limit_users"] = bool(limit_users_var.get())
                 current["users"] = list(mutual_users)
                 if limit_users_var.get() and not mutual_users:
-                    err_label.config(text="已开启名单筛选，但尚未添加任何目标玩家", foreground=WARN)
-                elif not err_label.cget("text").startswith("数量需为整数"):
+                    err_label.config(text=t("rule_editor.err.no_mutual_users"), foreground=WARN)
+                elif not bad_count:
                     err_label.config(text="")
             elif rule.get("type") == LANGUAGE:
                 current["languages"] = list(selected_langs)
                 if mode_var is not None:
                     current["mode"] = mode_var.get()
                 if not selected_langs:
-                    err_label.config(text="还没有选择任何语言，此规则暂不会命中任何玩家", foreground=WARN)
+                    err_label.config(text=t("rule_editor.err.no_languages"), foreground=WARN)
                 else:
                     err_label.config(text="")
             self._refresh_tree_item(current)
@@ -1429,16 +1645,18 @@ class StatusTab(ttk.Frame):
         self._poll_after = None
         self._destroyed = False
 
-        self.summary = ttk.Label(self, text="尚未进入实例", style="Dim.TLabel")
+        self.summary = ttk.Label(self, text=t("status_tab.not_in_instance"), style="Dim.TLabel")
         self.summary.pack(fill="x", pady=(0, 6))
 
         columns = ("name", "status", "encounters", "rules", "bio")
         self.tree = ttk.Treeview(self, columns=columns, show="headings", selectmode="none")
-        for col, text, width in (("name", "玩家", theme.px(130)),
-                                 ("status", "状态", theme.px(80)),
-                                 ("encounters", "相遇（公/私）", theme.px(110)),
-                                 ("rules", "命中的规则", theme.px(210)),
-                                 ("bio", "简介（限宽）", theme.px(210))):
+        for col, text, width in (
+            ("name", t("status_tab.col.name"), theme.px(130)),
+            ("status", t("status_tab.col.status"), theme.px(80)),
+            ("encounters", t("status_tab.col.encounters"), theme.px(110)),
+            ("rules", t("status_tab.col.rules"), theme.px(210)),
+            ("bio", t("status_tab.col.bio"), theme.px(210)),
+        ):
             self.tree.heading(col, text=text)
             self.tree.column(col, width=width, anchor="w")
         self.tree.pack(fill="both", expand=True)
@@ -1484,44 +1702,48 @@ class StatusTab(ttk.Frame):
         info = self.matcher.get_summary()
         parts = []
         if info["instance"]:
-            parts.append("实例「%s」" % short_text(info["instance"], 24))
+            parts.append(t("status_tab.instance", name=short_text(info["instance"], 24)))
         else:
-            parts.append("尚未进入实例")
-        parts.append("玩家 %d 人" % info["players"])
-        parts.append("已匹配 %d 人" % info["matched"])
+            parts.append(t("status_tab.not_in_instance"))
+        parts.append(t("status_tab.players", count=info["players"]))
+        parts.append(t("status_tab.matched", count=info["matched"]))
         if info["scanning"]:
-            parts.append("扫描中…")
+            parts.append(t("status_tab.scanning"))
         elif info["last_scan"]:
-            parts.append("上次扫描 %s" % time.strftime("%H:%M:%S", time.localtime(info["last_scan"])))
+            parts.append(t("status_tab.last_scan", time=time.strftime("%H:%M:%S", time.localtime(info["last_scan"]))))
         self.summary.config(text=" · ".join(parts))
 
         roster = self.matcher.get_roster()
         self.tree.delete(*self.tree.get_children())
         for entry in roster:
             matched = bool(entry["rules"])
-            rules_text = "、".join(
+            rules_text = i18n.list_sep().join(
                 short_text(r["name"], 12) + ("(%s)" % short_text(r["reason"], 16) if r["reason"] else "")
                 for r in entry["rules"]
             ) or "—"
-            name = entry["name"] or "(未知)"
+            name = entry["name"] or t("common.unknown_parens")
             status = entry["status"]
+            status_key = entry.get("status_key") or ("local" if status == "本机" else ("failed" if status == "获取失败" else ""))
             enc = entry.get("encounters") or {}
             enc_total = int(enc.get("total", 0))
-            if status == "本机" or enc_total <= 0:
+            if status_key == "local" or enc_total <= 0:
                 enc_text = "—"
             else:
-                enc_text = "%d次 (%d/%d)" % (
-                    enc_total, int(enc.get("public", 0)), int(enc.get("private", 0))
+                enc_text = t(
+                    "status_tab.enc_fmt",
+                    total=enc_total,
+                    pub=int(enc.get("public", 0)),
+                    priv=int(enc.get("private", 0)),
                 )
             bio = entry.get("bio", "") or "—"
-            if status == "本机":
-                name += "（你）"
+            if status_key == "local":
+                name += t("status_tab.you_suffix")
             tags = []
             if matched:
                 tags.append("matched")
-            if status == "本机":
+            if status_key == "local":
                 tags.append("local")
-            if status == "获取失败":
+            if status_key == "failed":
                 tags.append("failed")
             self.tree.insert("", "end", values=(name, status, enc_text, rules_text, bio), tags=tags)
 
@@ -1543,11 +1765,11 @@ class RulePickDialog(tk.Toplevel):
 
         bar = ttk.Frame(self, padding=(10, 8))
         bar.pack(fill="x")
-        ttk.Button(bar, text="全选", style="Tool.TButton",
+        ttk.Button(bar, text=t("common.select_all"), style="Tool.TButton",
                    command=lambda: self._set_all(True)).pack(side="left")
-        ttk.Button(bar, text="全不选", style="Tool.TButton",
+        ttk.Button(bar, text=t("common.select_none"), style="Tool.TButton",
                    command=lambda: self._set_all(False)).pack(side="left", padx=(6, 0))
-        ttk.Label(bar, text="共 %d 条" % len(self.rules), style="Dim.TLabel").pack(
+        ttk.Label(bar, text=t("rule_pick.total", count=len(self.rules)), style="Dim.TLabel").pack(
             side="left", padx=(12, 0))
 
         body = ttk.Frame(self, padding=(10, 0))
@@ -1565,16 +1787,16 @@ class RulePickDialog(tk.Toplevel):
 
         for i, rule in enumerate(self.rules):
             d = rule.to_dict()
-            text = "%s（%s）" % (d.get("name", ""), TYPE_LABEL.get(d.get("type"), ""))
+            text = "%s (%s)" % (d.get("name", ""), type_label(d.get("type")))
             summary = rule_summary(d)
             if summary:
-                text += "　" + summary
+                text += "  " + short_text(summary, 48)
             ttk.Checkbutton(inner, text=text, variable=self.vars[i]).pack(
                 fill="x", anchor="w", pady=1)
 
         btns = ttk.Frame(self, padding=(10, 8))
         btns.pack(fill="x", side="bottom")
-        ttk.Button(btns, text="取消", command=self._cancel).pack(side="right")
+        ttk.Button(btns, text=t("common.cancel"), command=self._cancel).pack(side="right")
         ttk.Button(btns, text=confirm_text, style="Accent.TButton",
                    command=self._confirm).pack(side="right", padx=(0, 8))
 
@@ -1595,14 +1817,14 @@ class RulePickDialog(tk.Toplevel):
 
 
 class _BaseSettingsTab(ttk.Frame):
-    KEY_LABELS = {
-        ("llm", "batch_size"): "batch_size",
-        ("llm", "concurrency"): "并发数",
-        ("api", "profile_cache_hours"): "简介缓存有效期",
-        ("llm", "result_cache_max"): "LLM结果缓存上限",
-        ("api", "requests_per_second"): "API 请求频率",
-        ("scan", "debounce_seconds"): "进房防抖",
-        ("presence", "voice_threshold"): "说话阈值",
+    KEY_LABEL_KEYS = {
+        ("llm", "batch_size"): "settings.key.batch_size",
+        ("llm", "concurrency"): "settings.key.concurrency",
+        ("api", "profile_cache_hours"): "settings.key.profile_cache_hours",
+        ("llm", "result_cache_max"): "settings.key.result_cache_max",
+        ("api", "requests_per_second"): "settings.key.requests_per_second",
+        ("scan", "debounce_seconds"): "settings.key.debounce_seconds",
+        ("presence", "voice_threshold"): "settings.key.voice_threshold",
     }
 
     def __init__(self, parent, config, matcher, apply_hooks):
@@ -1659,13 +1881,13 @@ class _BaseSettingsTab(ttk.Frame):
             try:
                 value = int(raw)
             except ValueError:
-                self._hint("「%s」需为整数，暂保留原值" % self._key_label(key), WARN)
+                self._hint(t("settings.err.int", label=self._key_label(key)), WARN)
                 return
         elif key in FLOAT_KEYS:
             try:
                 value = float(raw)
             except ValueError:
-                self._hint("「%s」需为数字，暂保留原值" % self._key_label(key), WARN)
+                self._hint(t("settings.err.float", label=self._key_label(key)), WARN)
                 return
             if key == ("presence", "voice_threshold"):
                 value = max(0.0, min(1.0, value))
@@ -1673,10 +1895,11 @@ class _BaseSettingsTab(ttk.Frame):
             value = raw
         self.config.set(value, *key, defer=True)
         self._schedule_apply()
-        self._hint("更改即时生效")
+        self._hint(t("settings.applied"))
 
     def _key_label(self, key):
-        return self.KEY_LABELS.get(key, "/".join(key))
+        lbl_key = self.KEY_LABEL_KEYS.get(key)
+        return t(lbl_key) if lbl_key else "/".join(key)
 
     def _on_destroy(self, event=None):
         if (event is None or event.widget is self) and self._apply_after:
@@ -1697,7 +1920,7 @@ class _BaseSettingsTab(ttk.Frame):
             try:
                 hook()
             except Exception as exc:
-                self._hint("应用失败: %s" % exc, ERR)
+                self._hint(t("settings.apply_failed", err=exc), ERR)
                 return
 
     def _hint(self, text, color=FG_DIM):
@@ -1729,18 +1952,18 @@ class RadarSettingsTab(_BaseSettingsTab):
         self._actions(self.page, r=3)
 
     def _radar_section(self, page, r):
-        box = self._section(page, r, "雷达开关")
+        box = self._section(page, r, t("settings.radar.sec_toggle"))
         var = tk.BooleanVar(value=bool(self.config.get("radar", "enabled", default=True)))
         self.vars[("radar", "enabled")] = var
         ttk.Checkbutton(
             box,
-            text="启用雷达（进房扫描玩家资料、在悬浮窗展示命中列表）",
+            text=t("settings.radar.enable_chk"),
             variable=var,
             command=self._on_radar_toggle,
         ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 3))
         ttk.Label(
             box,
-            text="关闭后不再拉取玩家资料，悬浮窗隐藏命中列表；房间人数/好友等基础信息仍保留供「状态切换」与「提醒」使用。",
+            text=t("settings.radar.enable_desc"),
             style="Dim.TLabel",
             wraplength=theme.px(560),
         ).grid(row=1, column=0, columnspan=2, sticky="w")
@@ -1750,80 +1973,80 @@ class RadarSettingsTab(_BaseSettingsTab):
             return
         self.config.set(bool(self.vars[("radar", "enabled")].get()), "radar", "enabled")
         self._apply_now()
-        self._hint("雷达设置已生效", OK)
+        self._hint(t("settings.applied"), OK)
 
     def _llm_section(self, page, r):
-        box = self._section(page, r, "大模型（OpenAI 兼容接口，仅 AI 类规则需要）")
+        box = self._section(page, r, t("settings.radar.sec_llm"))
         self._add_row(box, 0, "base_url", ("llm", "base_url"))
         self._add_row(box, 1, "api_key", ("llm", "api_key"), show="*")
         self._add_row(box, 2, "model", ("llm", "model"), width=20)
-        self._add_row(box, 3, "batch_size（每次请求带几个人）", ("llm", "batch_size"), width=8)
-        self._add_row(box, 4, "并发数", ("llm", "concurrency"), width=8)
-        self._add_row(box, 5, "LLM结果缓存上限（条，同简介+同规则不重复调用，超限淘汰最久未用）",
+        self._add_row(box, 3, t("settings.radar.llm_batch"), ("llm", "batch_size"), width=8)
+        self._add_row(box, 4, t("settings.radar.llm_conc"), ("llm", "concurrency"), width=8)
+        self._add_row(box, 5, t("settings.radar.llm_cache_max"),
                       ("llm", "result_cache_max"), width=8)
 
     def _scan_section(self, page, r):
-        box = self._section(page, r, "扫描")
-        self._add_row(box, 0, "API 请求频率（次/秒）", ("api", "requests_per_second"), width=8)
-        self._add_row(box, 1, "进房防抖（秒）", ("scan", "debounce_seconds"), width=8)
-        self._add_row(box, 2, "玩家简介缓存有效期（小时，过期后重新拉取资料）",
+        box = self._section(page, r, t("settings.radar.sec_scan"))
+        self._add_row(box, 0, t("settings.radar.api_rps"), ("api", "requests_per_second"), width=8)
+        self._add_row(box, 1, t("settings.radar.debounce"), ("scan", "debounce_seconds"), width=8)
+        self._add_row(box, 2, t("settings.radar.cache_hours"),
                       ("api", "profile_cache_hours"), width=8)
 
     def _actions(self, page, r):
         box = ttk.Frame(page)
         box.grid(row=r, column=0, sticky="we")
-        self.status_label = ttk.Label(box, text="所有更改即时生效，自动保存", style="Dim.TLabel")
+        self.status_label = ttk.Label(box, text=t("settings.radar.footer_hint"), style="Dim.TLabel")
         self.status_label.pack(side="left", padx=(4, 0))
-        btn(box, "清空 LLM 缓存", self._clear_llm).pack(side="right")
-        btn(box, "清空简介缓存", self._clear_profiles).pack(side="right", padx=(0, 8))
-        btn(box, "导入规则", self._import_rules).pack(side="right", padx=(0, 8))
-        btn(box, "导出规则", self._export_rules).pack(side="right", padx=(0, 8))
+        btn(box, t("settings.radar.clear_llm"), self._clear_llm).pack(side="right")
+        btn(box, t("settings.radar.clear_profiles"), self._clear_profiles).pack(side="right", padx=(0, 8))
+        btn(box, t("settings.radar.import_rules"), self._import_rules).pack(side="right", padx=(0, 8))
+        btn(box, t("settings.radar.export_rules"), self._export_rules).pack(side="right", padx=(0, 8))
 
     def _export_rules(self):
         rules = [Rule.from_dict(r) for r in self.config.rules if isinstance(r, dict)]
-        dlg = RulePickDialog(self, "导出雷达规则：选择要导出的规则", rules, "导出…")
+        dlg = RulePickDialog(self, t("rule_pick.export_title"), rules, t("rule_pick.export_confirm"))
         self.wait_window(dlg)
         if dlg.result is None:
             return
         if not dlg.result:
-            self._hint("未选择任何规则", WARN)
+            self._hint(t("settings.radar.no_rules_selected"), WARN)
             return
         path = filedialog.asksaveasfilename(
-            parent=self, title="导出雷达规则", defaultextension=".json",
+            parent=self, title=t("settings.radar.export_dialog_title"), defaultextension=".json",
             initialfile="radar-rules-" + time.strftime("%Y%m%d") + ".json",
-            filetypes=[("JSON 规则文件", "*.json"), ("所有文件", "*.*")])
+            filetypes=[(t("common.json_files"), "*.json"), (t("common.all_files"), "*.*")])
         if not path:
             return
         try:
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(rules_payload([r.to_dict() for r in dlg.result]), f,
                           ensure_ascii=False, indent=2)
-            self._hint("已导出 %d 条规则" % len(dlg.result), OK)
+            self._hint(t("settings.radar.exported", count=len(dlg.result)), OK)
         except OSError as exc:
-            self._hint("导出失败: %s" % exc, ERR)
+            self._hint(t("settings.radar.export_failed", err=exc), ERR)
 
     def _import_rules(self):
         path = filedialog.askopenfilename(
-            parent=self, title="导入雷达规则",
-            filetypes=[("JSON 规则文件", "*.json"), ("所有文件", "*.*")])
+            parent=self, title=t("settings.radar.import_dialog_title"),
+            filetypes=[(t("common.json_files"), "*.json"), (t("common.all_files"), "*.*")])
         if not path:
             return
         try:
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
         except (OSError, ValueError) as exc:
-            self._hint("导入失败：文件无法读取（%s）" % exc, ERR)
+            self._hint(t("settings.radar.import_read_err", err=exc), ERR)
             return
         parsed, invalid = load_rules_payload(data)
         if not parsed:
-            self._hint("文件中没有可导入的规则（无效 %d 条）" % invalid, WARN)
+            self._hint(t("settings.radar.import_empty", invalid=invalid), WARN)
             return
-        dlg = RulePickDialog(self, "导入雷达规则：选择要导入的规则", parsed, "导入…")
+        dlg = RulePickDialog(self, t("rule_pick.import_title"), parsed, t("rule_pick.import_confirm"))
         self.wait_window(dlg)
         if dlg.result is None:
             return
         if not dlg.result:
-            self._hint("未选择任何规则", WARN)
+            self._hint(t("settings.radar.no_rules_selected"), WARN)
             return
 
         existing = self.config.rules
@@ -1849,15 +2072,15 @@ class RadarSettingsTab(_BaseSettingsTab):
             self.config.set(existing, "rules")
             if self.on_rules_changed:
                 self.on_rules_changed()
-        self._hint("导入 %d 条，跳过重复 %d 条" % (imported, skipped), OK if imported else WARN)
+        self._hint(t("settings.radar.imported", imported=imported, skipped=skipped), OK if imported else WARN)
 
     def _clear_llm(self):
         self.matcher.cache.clear_llm()
-        self._hint("LLM 缓存已清空", OK)
+        self._hint(t("settings.radar.llm_cleared"), OK)
 
     def _clear_profiles(self):
         self.matcher.cache.clear_profiles()
-        self._hint("简介缓存已清空", OK)
+        self._hint(t("settings.radar.profiles_cleared"), OK)
 
 
 class GeneralSettingsTab(_BaseSettingsTab):
@@ -1871,16 +2094,16 @@ class GeneralSettingsTab(_BaseSettingsTab):
         self._footer(self.page, r=4)
 
     def _cookie_section(self, page, r):
-        box = self._section(page, r, "VRChat Cookie（浏览器登录 vrchat.com 后 F12 → 应用 → Cookie 复制）")
+        box = self._section(page, r, t("settings.general.sec_cookie"))
         self._add_row(box, 0, "auth", ("cookies", "auth"), show="*")
-        self._add_row(box, 1, "twoFactorAuth（可留空）", ("cookies", "twoFactorAuth"), show="*")
+        self._add_row(box, 1, t("settings.general.two_factor"), ("cookies", "twoFactorAuth"), show="*")
         self.cookie_result = ttk.Label(box, text="")
         self.cookie_result.grid(row=2, column=1, sticky="w", pady=(2, 0))
-        btn(box, "测试 Cookie", self._test_cookie).grid(row=2, column=0, sticky="e", pady=(2, 0))
+        btn(box, t("settings.general.test_cookie"), self._test_cookie).grid(row=2, column=0, sticky="e", pady=(2, 0))
 
     def _overlay_section(self, page, r):
-        box = self._section(page, r, "悬浮窗外观")
-        ttk.Label(box, text="透明度").grid(row=0, column=0, sticky="e", padx=(0, 8), pady=3)
+        box = self._section(page, r, t("settings.general.sec_overlay"))
+        ttk.Label(box, text=t("settings.general.alpha")).grid(row=0, column=0, sticky="e", padx=(0, 8), pady=3)
         alpha = float(self.config.get("ui", "alpha", default=0.9) or 0.9)
         self.alpha_var = tk.DoubleVar(value=alpha)
         scale = ttk.Scale(box, from_=0.5, to=1.0, variable=self.alpha_var, orient="horizontal")
@@ -1891,14 +2114,14 @@ class GeneralSettingsTab(_BaseSettingsTab):
 
         self.vars[("ui", "show_avatars")] = tk.BooleanVar(
             value=bool(self.config.get("ui", "show_avatars", default=True)))
-        ttk.Checkbutton(box, text="显示头像", variable=self.vars[("ui", "show_avatars")],
+        ttk.Checkbutton(box, text=t("settings.general.show_avatars"), variable=self.vars[("ui", "show_avatars")],
                         command=self._on_flag).grid(row=1, column=1, sticky="w", pady=3)
         self.vars[("ui", "always_on_top")] = tk.BooleanVar(
             value=bool(self.config.get("ui", "always_on_top", default=True)))
-        ttk.Checkbutton(box, text="窗口置顶", variable=self.vars[("ui", "always_on_top")],
+        ttk.Checkbutton(box, text=t("settings.general.always_on_top"), variable=self.vars[("ui", "always_on_top")],
                         command=self._on_flag).grid(row=2, column=1, sticky="w", pady=3)
 
-        ttk.Label(box, text="单列最大行数").grid(row=3, column=0, sticky="e", padx=(0, 8), pady=3)
+        ttk.Label(box, text=t("settings.general.max_rows")).grid(row=3, column=0, sticky="e", padx=(0, 8), pady=3)
         row_box = ttk.Frame(box)
         row_box.grid(row=3, column=1, sticky="w", pady=3)
         max_rows_val = str(self.config.get("ui", "overlay_max_rows", default=20) or 20)
@@ -1908,22 +2131,22 @@ class GeneralSettingsTab(_BaseSettingsTab):
                            command=self._on_max_rows)
         spin.pack(side="left")
         self.vars[("ui", "overlay_max_rows")].trace_add("write", lambda *_: self._on_max_rows())
-        ttk.Label(row_box, text="行（超出后自动分列显示）").pack(side="left", padx=(6, 0))
+        ttk.Label(row_box, text=t("settings.general.max_rows_hint")).pack(side="left", padx=(6, 0))
 
-        ttk.Label(box, text="每人标签行数").grid(row=4, column=0, sticky="e", padx=(0, 8), pady=3)
+        ttk.Label(box, text=t("settings.general.chip_lines")).grid(row=4, column=0, sticky="e", padx=(0, 8), pady=3)
         lines_box = ttk.Frame(box)
         lines_box.grid(row=4, column=1, sticky="w", pady=3)
         self._chip_lines_var = tk.StringVar(value=str(chip_lines_setting(self.config)))
         self._chip_lines_seg = segmented(
-            lines_box, [("%d 行" % n, str(n)) for n in range(1, MAX_CHIP_LINES + 1)],
+            lines_box, [(t("settings.general.chip_line_n", n=n), str(n)) for n in range(1, MAX_CHIP_LINES + 1)],
             self._chip_lines_var, on_change=self._on_chip_lines)
         self._chip_lines_seg.pack(side="left")
-        ttk.Label(lines_box, text="（每行 %d 个标签，放不下的换行显示，超出行数的折叠为 +N）"
-                  % CHIPS_PER_LINE, style="Dim.TLabel").pack(side="left", padx=(8, 0))
+        ttk.Label(lines_box, text=t("settings.general.chip_lines_hint", per_line=CHIPS_PER_LINE),
+                  style="Dim.TLabel").pack(side="left", padx=(8, 0))
 
     def _osc_section(self, page, r):
-        box = self._section(page, r, "OSC 与语音检测（状态切换与提醒共用）")
-        ttk.Label(box, text="说话阈值（Voice）").grid(row=0, column=0, sticky="e", padx=(0, 8), pady=3)
+        box = self._section(page, r, t("settings.general.sec_osc"))
+        ttk.Label(box, text=t("settings.general.voice_threshold")).grid(row=0, column=0, sticky="e", padx=(0, 8), pady=3)
         th_row = ttk.Frame(box)
         th_row.grid(row=0, column=1, sticky="w", pady=3)
         key = ("presence", "voice_threshold")
@@ -1935,25 +2158,25 @@ class GeneralSettingsTab(_BaseSettingsTab):
         var.trace_add("write", lambda *_: self._on_var(key))
         ttk.Label(
             th_row,
-            text="（0~1，OSC 参数 Voice 超过此值才算在说话，默认 0.05）",
+            text=t("settings.general.voice_threshold_hint"),
             style="Dim.TLabel",
         ).pack(side="left", padx=(6, 0))
 
     def _data_section(self, page, r):
-        box = self._section(page, r, "数据目录与自动备份")
-        ttk.Label(box, text="数据目录").grid(row=0, column=0, sticky="e", padx=(0, 8), pady=3)
+        box = self._section(page, r, t("settings.general.sec_data"))
+        ttk.Label(box, text=t("settings.general.data_dir")).grid(row=0, column=0, sticky="e", padx=(0, 8), pady=3)
         self._data_dir_var = tk.StringVar(value=getattr(self.config, "data_dir", ""))
         dir_entry = ttk.Entry(box, textvariable=self._data_dir_var, state="readonly")
         dir_entry.grid(row=0, column=1, sticky="we", pady=3)
 
         btn_row = ttk.Frame(box)
         btn_row.grid(row=1, column=1, sticky="w", pady=(4, 2))
-        btn(btn_row, "📂 打开数据目录", self._open_data_dir).pack(side="left")
-        btn(btn_row, "立即备份配置", self._backup_now).pack(side="left", padx=(8, 0))
+        btn(btn_row, "📂 " + t("settings.general.open_data_dir"), self._open_data_dir).pack(side="left")
+        btn(btn_row, t("settings.general.backup_now"), self._backup_now).pack(side="left", padx=(8, 0))
 
         ttk.Label(
             box,
-            text="每次修改配置会自动镜像到 backups/config-latest.json 并保留最近 7 天每日快照；config.json 丢失或损坏时自动恢复。",
+            text=t("settings.general.backup_desc"),
             style="Dim.TLabel",
             wraplength=theme.px(520),
         ).grid(row=2, column=1, sticky="w", pady=(4, 0))
@@ -1961,7 +2184,7 @@ class GeneralSettingsTab(_BaseSettingsTab):
     def _footer(self, page, r):
         box = ttk.Frame(page)
         box.grid(row=r, column=0, sticky="we")
-        self.status_label = ttk.Label(box, text="所有更改即时生效，自动保存", style="Dim.TLabel")
+        self.status_label = ttk.Label(box, text=t("settings.radar.footer_hint"), style="Dim.TLabel")
         self.status_label.pack(side="left", padx=(4, 0))
 
     def _open_data_dir(self):
@@ -1971,14 +2194,14 @@ class GeneralSettingsTab(_BaseSettingsTab):
             try:
                 os.startfile(path)
             except Exception as exc:
-                self._hint("打开失败: %s" % exc, ERR)
+                self._hint(t("settings.general.open_failed", err=exc), ERR)
 
     def _backup_now(self):
         try:
             self.config.save()
-            self._hint("已备份到 %s" % getattr(self.config, "backup_dir", "backups"), OK)
+            self._hint(t("settings.general.backed_up", path=getattr(self.config, "backup_dir", "backups")), OK)
         except Exception as exc:
-            self._hint("备份失败: %s" % exc, ERR)
+            self._hint(t("settings.general.backup_failed", err=exc), ERR)
 
     def _on_alpha(self, _value=None):
         if self._loading:
@@ -1995,14 +2218,14 @@ class GeneralSettingsTab(_BaseSettingsTab):
         self.config.set(bool(self.vars[("ui", "show_avatars")].get()), "ui", "show_avatars")
         self.config.set(bool(self.vars[("ui", "always_on_top")].get()), "ui", "always_on_top")
         self._schedule_apply()
-        self._hint("更改即时生效")
+        self._hint(t("settings.applied"))
 
     def _on_chip_lines(self):
         if self._loading:
             return
         self.config.set(int(self._chip_lines_var.get()), "ui", "overlay_chip_lines")
         self._schedule_apply()
-        self._hint("更改即时生效")
+        self._hint(t("settings.applied"))
 
     def _on_max_rows(self):
         if self._loading:
@@ -2014,7 +2237,7 @@ class GeneralSettingsTab(_BaseSettingsTab):
             return
         self.config.set(val, "ui", "overlay_max_rows")
         self._schedule_apply()
-        self._hint("更改即时生效")
+        self._hint(t("settings.applied"))
 
     def refresh(self):
         super().refresh()
@@ -2031,7 +2254,7 @@ class GeneralSettingsTab(_BaseSettingsTab):
     def _test_cookie(self):
         from vrchat_api import VRChatAPI
 
-        self.cookie_result.config(text="测试中…", foreground=FG_DIM)
+        self.cookie_result.config(text=t("settings.general.testing"), foreground=FG_DIM)
 
         def work():
             api = VRChatAPI(self.vars[("cookies", "auth")].get().strip(),
@@ -2039,7 +2262,7 @@ class GeneralSettingsTab(_BaseSettingsTab):
             try:
                 me = api.get_me()
                 self.cookie_result.after(0, lambda: self.cookie_result.config(
-                    text="有效，当前用户：%s" % me.get("displayName", "?"), foreground=OK))
+                    text=t("settings.general.cookie_ok", name=me.get("displayName", "?")), foreground=OK))
             except Exception as exc:
                 self.cookie_result.after(0, lambda: self.cookie_result.config(
                     text=str(exc), foreground=ERR))
@@ -2070,11 +2293,11 @@ class PluginsTab(ttk.Frame):
         bar = ttk.Frame(self)
         bar.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 6))
 
-        btn(bar, "🔄 重新加载插件", self._reload_plugins).pack(side="left")
-        btn(bar, "切换启用/禁用", self._toggle_selected).pack(side="left", padx=(8, 0))
+        btn(bar, "🔄 " + t("plugins.reload"), self._reload_plugins).pack(side="left")
+        btn(bar, t("plugins.toggle"), self._toggle_selected).pack(side="left", padx=(8, 0))
 
-        btn(bar, "📂 打开开发目录", self._open_dev_dir).pack(side="right")
-        btn(bar, "📂 打开用户目录", self._open_user_dir).pack(side="right", padx=(0, 8))
+        btn(bar, "📂 " + t("plugins.open_dev"), self._open_dev_dir).pack(side="right")
+        btn(bar, "📂 " + t("plugins.open_user"), self._open_user_dir).pack(side="right", padx=(0, 8))
 
     def _build_table(self):
         table_frame = ttk.Frame(self)
@@ -2084,12 +2307,12 @@ class PluginsTab(ttk.Frame):
 
         cols = ("enabled", "name", "id", "version", "source", "status")
         self.tree = ttk.Treeview(table_frame, columns=cols, show="headings", selectmode="browse")
-        self.tree.heading("enabled", text="启用")
-        self.tree.heading("name", text="插件名称")
-        self.tree.heading("id", text="标识符 (ID)")
-        self.tree.heading("version", text="版本")
-        self.tree.heading("source", text="来源")
-        self.tree.heading("status", text="状态")
+        self.tree.heading("enabled", text=t("plugins.col.enabled"))
+        self.tree.heading("name", text=t("plugins.col.name"))
+        self.tree.heading("id", text=t("plugins.col.id"))
+        self.tree.heading("version", text=t("plugins.col.version"))
+        self.tree.heading("source", text=t("plugins.col.source"))
+        self.tree.heading("status", text=t("plugins.col.status"))
 
         self.tree.column("enabled", width=50, anchor="center")
         self.tree.column("name", width=180, anchor="w")
@@ -2107,13 +2330,13 @@ class PluginsTab(ttk.Frame):
         self.tree.bind("<Double-Button-1>", lambda e: self._toggle_selected())
 
     def _build_details(self):
-        self.detail_frame = ttk.LabelFrame(self, text="插件详情", padding=8)
+        self.detail_frame = ttk.LabelFrame(self, text=t("plugins.detail_frame"), padding=8)
         self.detail_frame.grid(row=2, column=0, sticky="ew", padx=10, pady=(0, 10))
 
         self.lbl_name = ttk.Label(self.detail_frame, text="", font=(theme.FONT, 10, "bold"))
         self.lbl_name.pack(anchor="w")
 
-        self.lbl_desc = ttk.Label(self.detail_frame, text="请从上方列表选择插件", wraplength=700, style="Dim.TLabel")
+        self.lbl_desc = ttk.Label(self.detail_frame, text=t("plugins.select_hint"), wraplength=700, style="Dim.TLabel")
         self.lbl_desc.pack(anchor="w", pady=(4, 2))
 
         self.lbl_path = ttk.Label(self.detail_frame, text="", style="Dim.TLabel")
@@ -2126,13 +2349,13 @@ class PluginsTab(ttk.Frame):
             return
 
         source_labels = {
-            "builtin": "内置插件",
-            "dev": "开发目录 (plugins_dev)",
-            "user": "用户目录 (AppData)",
+            "builtin": t("plugins.source.builtin"),
+            "dev": t("plugins.source.dev"),
+            "user": t("plugins.source.user"),
         }
         plugins = self.matcher.plugin_manager.get_all_plugins()
         for p in plugins:
-            status_text = "正常" if not p.error else f"错误: {p.error}"
+            status_text = t("plugins.status.ok") if not p.error else t("plugins.status.error", err=p.error)
             source_text = source_labels.get(p.source, p.source)
             item_id = self.tree.insert("", "end", values=(
                 "✓" if p.enabled else "×",
@@ -2154,13 +2377,13 @@ class PluginsTab(ttk.Frame):
             p = self.matcher.plugin_manager.plugins.get(plugin_id)
             if p:
                 self.lbl_name.config(text=f"{p.name} (v{p.version})")
-                desc = p.description or "(暂无描述)"
+                desc = p.description or t("plugins.no_desc")
                 if p.author:
-                    desc += f"  ·  作者: {p.author}"
+                    desc += t("plugins.author_suffix", author=p.author)
                 if p.error:
-                    desc += f"\n[加载异常]: {p.error}"
+                    desc += t("plugins.load_err_suffix", err=p.error)
                 self.lbl_desc.config(text=desc)
-                self.lbl_path.config(text=f"目录: {p.path}" if p.path else "内置引擎插件")
+                self.lbl_path.config(text=t("plugins.path_dir", path=p.path) if p.path else t("plugins.path_builtin"))
 
     def _toggle_selected(self):
         sel = self.tree.selection()
@@ -2206,9 +2429,9 @@ class PluginsTab(ttk.Frame):
 class _ProfileCreateDialog(tk.Toplevel):
     """新建规则配置文件对话框：输入名称、选择初始模板与是否立即激活。"""
 
-    def __init__(self, parent, default_name="新配置"):
+    def __init__(self, parent, default_name=None):
         super().__init__(parent)
-        self.title("新建配置文件")
+        self.title(t("profiles.create_title"))
         self.configure(bg=BG)
         self.resizable(False, False)
         self.result = None  # {"name": str, "template": str, "activate": bool} | None
@@ -2217,22 +2440,26 @@ class _ProfileCreateDialog(tk.Toplevel):
         body.pack(fill="both", expand=True)
         body.columnconfigure(1, weight=1)
 
-        ttk.Label(body, text="配置名称").grid(row=0, column=0, sticky="e", padx=(0, 8), pady=4)
-        self.name_var = tk.StringVar(value=default_name)
+        ttk.Label(body, text=t("profiles.label.name")).grid(row=0, column=0, sticky="e", padx=(0, 8), pady=4)
+        self.name_var = tk.StringVar(value=default_name or t("profiles.default_new_name"))
         entry = ttk.Entry(body, textvariable=self.name_var, width=28)
         entry.grid(row=0, column=1, sticky="we", pady=4)
 
-        ttk.Label(body, text="初始规则").grid(row=1, column=0, sticky="e", padx=(0, 8), pady=6)
+        ttk.Label(body, text=t("profiles.label.initial")).grid(row=1, column=0, sticky="e", padx=(0, 8), pady=6)
         self.tpl_var = tk.StringVar(value="default")
         seg = segmented(
             body,
-            [("基于默认规则", "default"), ("空白规则", "blank"), ("复制当前配置", "current")],
+            [
+                (t("profiles.tpl.default"), "default"),
+                (t("profiles.tpl.blank"), "blank"),
+                (t("profiles.tpl.current"), "current"),
+            ],
             self.tpl_var,
         )
         seg.grid(row=1, column=1, sticky="w", pady=6)
 
         self.activate_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(body, text="创建后立即激活", variable=self.activate_var).grid(
+        ttk.Checkbutton(body, text=t("profiles.activate_after"), variable=self.activate_var).grid(
             row=2, column=1, sticky="w", pady=(4, 2)
         )
 
@@ -2241,8 +2468,8 @@ class _ProfileCreateDialog(tk.Toplevel):
 
         btns = ttk.Frame(self, padding=(14, 0, 14, 12))
         btns.pack(fill="x")
-        ttk.Button(btns, text="取消", command=self._cancel).pack(side="right")
-        ttk.Button(btns, text="创建", style="Accent.TButton", command=self._confirm).pack(
+        ttk.Button(btns, text=t("common.cancel"), command=self._cancel).pack(side="right")
+        ttk.Button(btns, text=t("common.create"), style="Accent.TButton", command=self._confirm).pack(
             side="right", padx=(0, 8)
         )
 
@@ -2255,7 +2482,7 @@ class _ProfileCreateDialog(tk.Toplevel):
     def _confirm(self):
         name = self.name_var.get().strip()
         if not name:
-            self.err_lbl.config(text="配置名称不能为空", foreground=ERR)
+            self.err_lbl.config(text=t("profiles.err.empty_name"), foreground=ERR)
             return
         self.result = {
             "name": name,
@@ -2274,7 +2501,7 @@ class _ProfileRenameDialog(tk.Toplevel):
 
     def __init__(self, parent, current_name):
         super().__init__(parent)
-        self.title("重命名配置文件")
+        self.title(t("profiles.rename_title"))
         self.configure(bg=BG)
         self.resizable(False, False)
         self.result = None
@@ -2283,7 +2510,7 @@ class _ProfileRenameDialog(tk.Toplevel):
         body.pack(fill="both", expand=True)
         body.columnconfigure(1, weight=1)
 
-        ttk.Label(body, text="新名称").grid(row=0, column=0, sticky="e", padx=(0, 8), pady=4)
+        ttk.Label(body, text=t("profiles.label.new_name")).grid(row=0, column=0, sticky="e", padx=(0, 8), pady=4)
         self.name_var = tk.StringVar(value=current_name or "")
         entry = ttk.Entry(body, textvariable=self.name_var, width=28)
         entry.grid(row=0, column=1, sticky="we", pady=4)
@@ -2293,8 +2520,8 @@ class _ProfileRenameDialog(tk.Toplevel):
 
         btns = ttk.Frame(self, padding=(14, 0, 14, 12))
         btns.pack(fill="x")
-        ttk.Button(btns, text="取消", command=self._cancel).pack(side="right")
-        ttk.Button(btns, text="确定", style="Accent.TButton", command=self._confirm).pack(
+        ttk.Button(btns, text=t("common.cancel"), command=self._cancel).pack(side="right")
+        ttk.Button(btns, text=t("common.ok"), style="Accent.TButton", command=self._confirm).pack(
             side="right", padx=(0, 8)
         )
 
@@ -2307,7 +2534,7 @@ class _ProfileRenameDialog(tk.Toplevel):
     def _confirm(self):
         name = self.name_var.get().strip()
         if not name:
-            self.err_lbl.config(text="配置名称不能为空", foreground=ERR)
+            self.err_lbl.config(text=t("profiles.err.empty_name"), foreground=ERR)
             return
         self.result = name
         self.destroy()
@@ -2338,7 +2565,7 @@ class ProfilesTab(ttk.Frame):
         self.active_lbl.pack(anchor="w")
         ttk.Label(
             head,
-            text="配置文件仅保存与切换三类规则（雷达规则 / 状态切换规则 / 提醒规则），不影响 Cookie、悬浮窗外观、大模型等其他设置。",
+            text=t("profiles.scope_desc"),
             style="Dim.TLabel",
             wraplength=theme.px(740),
         ).pack(anchor="w", pady=(2, 0))
@@ -2346,21 +2573,21 @@ class ProfilesTab(ttk.Frame):
         # ---- 操作栏 1：激活 / 新建 / 复制 / 重命名 / 删除 / 排序 ----
         bar1 = ttk.Frame(self)
         bar1.grid(row=1, column=0, sticky="ew", pady=(0, 4))
-        self.btn_activate = btn(bar1, "激活", self._on_activate, style="Accent.TButton")
+        self.btn_activate = btn(bar1, t("common.activate"), self._on_activate, style="Accent.TButton")
         self.btn_activate.pack(side="left")
-        btn(bar1, "＋新建", self._on_create).pack(side="left", padx=(8, 0))
-        btn(bar1, "复制", self._on_duplicate).pack(side="left", padx=(6, 0))
-        btn(bar1, "重命名", self._on_rename).pack(side="left", padx=(6, 0))
-        btn(bar1, "删除", self._on_delete).pack(side="left", padx=(6, 0))
-        btn(bar1, "上移", lambda: self._on_move(-1)).pack(side="left", padx=(14, 0))
-        btn(bar1, "下移", lambda: self._on_move(1)).pack(side="left", padx=(6, 0))
+        btn(bar1, t("profiles.btn_new"), self._on_create).pack(side="left", padx=(8, 0))
+        btn(bar1, t("common.copy"), self._on_duplicate).pack(side="left", padx=(6, 0))
+        btn(bar1, t("common.rename"), self._on_rename).pack(side="left", padx=(6, 0))
+        btn(bar1, t("common.delete"), self._on_delete).pack(side="left", padx=(6, 0))
+        btn(bar1, t("common.move_up"), lambda: self._on_move(-1)).pack(side="left", padx=(14, 0))
+        btn(bar1, t("common.move_down"), lambda: self._on_move(1)).pack(side="left", padx=(6, 0))
 
         # ---- 操作栏 2：整套导入导出 + 状态提示 ----
         bar2 = ttk.Frame(self)
         bar2.grid(row=2, column=0, sticky="ew", pady=(0, 8))
-        btn(bar2, "导出配置文件", self._on_export).pack(side="left")
-        btn(bar2, "导入配置文件", self._on_import).pack(side="left", padx=(6, 0))
-        self.status_label = ttk.Label(bar2, text="双击列表项也可直接激活", style="Dim.TLabel")
+        btn(bar2, t("profiles.btn_export"), self._on_export).pack(side="left")
+        btn(bar2, t("profiles.btn_import"), self._on_import).pack(side="left", padx=(6, 0))
+        self.status_label = ttk.Label(bar2, text=t("profiles.dblclick_hint"), style="Dim.TLabel")
         self.status_label.pack(side="right", padx=(8, 0))
 
         # ---- 配置文件列表 ----
@@ -2372,11 +2599,11 @@ class ProfilesTab(ttk.Frame):
         cols = ("active", "name", "radar_cnt", "status_cnt", "reminder_cnt")
         self.tree = ttk.Treeview(table_frame, columns=cols, show="headings", height=7, selectmode="browse")
         for col, text, width, anchor in (
-            ("active", "状态", theme.px(74), "center"),
-            ("name", "配置名称", theme.px(210), "w"),
-            ("radar_cnt", "雷达规则", theme.px(130), "w"),
-            ("status_cnt", "状态规则", theme.px(130), "w"),
-            ("reminder_cnt", "提醒规则", theme.px(130), "w"),
+            ("active", t("profiles.col.active"), theme.px(74), "center"),
+            ("name", t("profiles.col.name"), theme.px(210), "w"),
+            ("radar_cnt", t("profiles.col.radar"), theme.px(130), "w"),
+            ("status_cnt", t("profiles.col.status"), theme.px(130), "w"),
+            ("reminder_cnt", t("profiles.col.reminder"), theme.px(130), "w"),
         ):
             self.tree.heading(col, text=text)
             self.tree.column(col, width=width, anchor=anchor)
@@ -2391,7 +2618,7 @@ class ProfilesTab(ttk.Frame):
         self.tree.bind("<Double-Button-1>", lambda e: self._on_activate())
 
         # ---- 选中配置规则预览 ----
-        preview_box = ttk.LabelFrame(self, text="选中配置规则预览", padding=8)
+        preview_box = ttk.LabelFrame(self, text=t("profiles.preview_frame"), padding=8)
         preview_box.grid(row=4, column=0, sticky="nsew")
         preview_box.rowconfigure(0, weight=1)
         preview_box.columnconfigure(0, weight=1)
@@ -2430,14 +2657,14 @@ class ProfilesTab(ttk.Frame):
     def _count_summary(items):
         total = len(items or [])
         enabled = sum(1 for r in (items or []) if isinstance(r, dict) and r.get("enabled", True))
-        return "%d 条（%d 启用）" % (total, enabled)
+        return t("profiles.count_fmt", total=total, enabled=enabled)
 
     def refresh(self, select_id=None):
         self._flush_editors()
         active_id, items = self.config.list_rule_profiles()
         active_item = next((p for p in items if p["id"] == active_id), items[0] if items else None)
-        active_name = active_item["name"] if active_item else "默认"
-        self.active_lbl.config(text="当前激活配置：%s" % active_name)
+        active_name = active_item["name"] if active_item else t("default_rules.profile_name")
+        self.active_lbl.config(text=t("profiles.active_banner", name=active_name))
 
         keep_id = select_id or self._selected_profile_id() or active_id
         self.tree.delete(*self.tree.get_children())
@@ -2448,7 +2675,7 @@ class ProfilesTab(ttk.Frame):
             self.tree.insert(
                 "", "end", iid=pid,
                 values=(
-                    "● 当前" if is_active else "",
+                    t("profiles.active_badge") if is_active else "",
                     p["name"],
                     self._count_summary(p.get("rules")),
                     self._count_summary(p.get("status_rules")),
@@ -2476,42 +2703,43 @@ class ProfilesTab(ttk.Frame):
         profile = self.config.get_rule_profile(pid) if pid else None
         lines = []
         if profile is None:
-            lines.append("请选择一个配置文件以查看其规则摘要。")
+            lines.append(t("profiles.preview_empty"))
         else:
             r_rules = profile.get("rules") or []
             s_rules = profile.get("status_rules") or []
             m_rules = profile.get("reminder_rules") or []
 
-            lines.append("【雷达规则 · %d 条】" % len(r_rules))
+            lines.append(t("profiles.preview.radar", count=len(r_rules)))
             if not r_rules:
-                lines.append("  （空）")
+                lines.append(t("profiles.preview.none"))
             else:
                 for r in r_rules:
                     mark = "✓" if r.get("enabled", True) else "×"
-                    tname = TYPE_LABEL.get(r.get("type"), r.get("type", ""))
+                    tname = type_label(r.get("type")) or r.get("type", "")
                     summ = rule_summary(r)
                     lines.append("  %s [%s] %s%s" % (mark, tname, r.get("name", ""), (" — " + summ) if summ else ""))
 
             lines.append("")
-            lines.append("【状态切换规则 · %d 条】" % len(s_rules))
+            lines.append(t("profiles.preview.status", count=len(s_rules)))
             if not s_rules:
-                lines.append("  （空）")
+                lines.append(t("profiles.preview.none"))
             else:
                 for r in s_rules:
                     mark = "✓" if r.get("enabled", True) else "×"
-                    fb = "（兜底）" if r.get("is_fallback") else ""
+                    fb = t("profiles.preview.fallback") if r.get("is_fallback") else ""
                     lines.append("  %s %s%s → %s" % (mark, r.get("name", ""), fb, r.get("status", "")))
 
             lines.append("")
-            lines.append("【提醒规则 · %d 条】" % len(m_rules))
+            lines.append(t("profiles.preview.reminder", count=len(m_rules)))
             if not m_rules:
-                lines.append("  （空）")
+                lines.append(t("profiles.preview.none"))
             else:
                 for r in m_rules:
                     mark = "✓" if r.get("enabled", True) else "×"
-                    snd = "有提示音" if r.get("play_sound", False) else "静音"
-                    lines.append("  %s %s（%s，冷却 %g 分钟）" % (
-                        mark, r.get("name", ""), snd, float(r.get("cooldown_minutes", 10))
+                    snd = t("common.on") if r.get("play_sound", False) else t("common.off")
+                    cd = t("presence.rem.cooldown_fmt", val=float(r.get("cooldown_minutes", 10)))
+                    lines.append("  %s %s (%s: %s, %s)" % (
+                        mark, r.get("name", ""), t("presence.rem.col.sound"), snd, cd
                     ))
 
         self.preview_text.config(state="normal")
@@ -2523,30 +2751,30 @@ class ProfilesTab(ttk.Frame):
         if not pid:
             return False
         self._flush_editors()
-        active_id, _items = self.config.list_rule_profiles()
+        active_id, items = self.config.list_rule_profiles()
         if pid == active_id:
-            self._hint("该配置文件已处于激活状态", FG_DIM)
+            cur = next((p for p in items if p["id"] == pid), None)
+            self._hint(t("profiles.hint.already_active", name=(cur or {}).get("name", "")), FG_DIM)
             return False
         prof = self.config.activate_rule_profile(pid)
         self.refresh(select_id=prof["id"])
         if callable(self.on_profile_changed):
             self.on_profile_changed(activated=True)
-        self._hint("已切换到配置文件「%s」" % prof["name"], OK)
+        self._hint(t("profiles.hint.activated", name=prof["name"]), OK)
         return True
 
     def _on_activate(self):
         pid = self._selected_profile_id()
         if not pid:
-            self._hint("请先选择一个配置文件", WARN)
             return
         try:
             self.activate_profile(pid)
         except Exception as exc:
-            self._hint("激活失败：%s" % exc, ERR)
+            self._hint(t("profiles.hint.op_failed", err=exc), ERR)
 
     def _on_create(self):
         self._flush_editors()
-        dlg = _ProfileCreateDialog(self, default_name=self.config._unique_profile_name("新配置"))
+        dlg = _ProfileCreateDialog(self, default_name=self.config._unique_profile_name(t("profiles.default_new_name")))
         self.wait_window(dlg)
         if not dlg.result:
             return
@@ -2559,17 +2787,13 @@ class ProfilesTab(ttk.Frame):
             self.refresh(select_id=created["id"])
             if callable(self.on_profile_changed):
                 self.on_profile_changed(activated=bool(dlg.result["activate"]))
-            self._hint(
-                "已创建%s配置文件「%s」" % ("并激活" if dlg.result["activate"] else "", created["name"]),
-                OK,
-            )
+            self._hint(t("profiles.hint.created", name=created["name"]), OK)
         except Exception as exc:
-            self._hint("创建失败：%s" % exc, ERR)
+            self._hint(t("profiles.hint.op_failed", err=exc), ERR)
 
     def _on_duplicate(self):
         pid = self._selected_profile_id()
         if not pid:
-            self._hint("请先选择要复制的配置文件", WARN)
             return
         self._flush_editors()
         try:
@@ -2577,14 +2801,13 @@ class ProfilesTab(ttk.Frame):
             self.refresh(select_id=dup["id"])
             if callable(self.on_profile_changed):
                 self.on_profile_changed(activated=False)
-            self._hint("已复制为「%s」" % dup["name"], OK)
+            self._hint(t("profiles.hint.duplicated", name=dup["name"]), OK)
         except Exception as exc:
-            self._hint("复制失败：%s" % exc, ERR)
+            self._hint(t("profiles.hint.op_failed", err=exc), ERR)
 
     def _on_rename(self):
         pid = self._selected_profile_id()
         if not pid:
-            self._hint("请先选择要重命名的配置文件", WARN)
             return
         cur = self.config.get_rule_profile(pid)
         if cur is None:
@@ -2598,39 +2821,28 @@ class ProfilesTab(ttk.Frame):
             self.refresh(select_id=updated["id"])
             if callable(self.on_profile_changed):
                 self.on_profile_changed(activated=False)
-            self._hint("已重命名为「%s」" % updated["name"], OK)
+            self._hint(t("profiles.hint.renamed", name=updated["name"]), OK)
         except Exception as exc:
-            self._hint("重命名失败：%s" % exc, ERR)
+            self._hint(t("profiles.hint.op_failed", err=exc), ERR)
 
     def _on_delete(self):
         pid = self._selected_profile_id()
         if not pid:
-            self._hint("请先选择要删除的配置文件", WARN)
             return
         self._flush_editors()
         active_id, items = self.config.list_rule_profiles()
         if len(items) <= 1:
-            self._hint("至少需要保留一套配置文件，无法删除", WARN)
+            self._hint(t("profiles.hint.keep_one"), WARN)
             return
         idx = next((i for i, p in enumerate(items) if p["id"] == pid), None)
         if idx is None:
             return
         target = items[idx]
         if pid == active_id:
-            remaining = [p for p in items if p["id"] != pid]
-            next_prof = remaining[min(idx, len(remaining) - 1)]
-            confirm_msg = (
-                "配置文件「%s」当前正在使用。\n"
-                "删除后将自动切换到「%s」，且原规则不可恢复。\n\n确定要删除吗？"
-                % (target["name"], next_prof["name"])
-            )
+            confirm_msg = t("profiles.delete_confirm_active", name=target["name"])
         else:
-            confirm_msg = (
-                "确定要永久删除配置文件「%s」吗？\n"
-                "删除后其中保存的雷达、状态切换和提醒规则将无法恢复。"
-                % target["name"]
-            )
-        if not messagebox.askyesno("确认删除配置文件", confirm_msg, parent=self):
+            confirm_msg = t("profiles.delete_confirm_msg", name=target["name"])
+        if not messagebox.askyesno(t("profiles.delete_confirm_title"), confirm_msg, parent=self):
             return
         try:
             removed, active_now, switched = self.config.delete_rule_profile(pid)
@@ -2638,11 +2850,11 @@ class ProfilesTab(ttk.Frame):
             if callable(self.on_profile_changed):
                 self.on_profile_changed(activated=switched)
             if switched:
-                self._hint("已删除「%s」，并切换到「%s」" % (removed["name"], active_now["name"]), OK)
+                self._hint(t("profiles.hint.deleted_switched", removed=removed["name"], active=active_now["name"]), OK)
             else:
-                self._hint("已删除配置文件「%s」" % removed["name"], OK)
+                self._hint(t("profiles.hint.deleted", removed=removed["name"]), OK)
         except Exception as exc:
-            self._hint("删除失败：%s" % exc, ERR)
+            self._hint(t("profiles.hint.op_failed", err=exc), ERR)
 
     def _on_move(self, delta):
         pid = self._selected_profile_id()
@@ -2654,7 +2866,6 @@ class ProfilesTab(ttk.Frame):
     def _on_export(self):
         pid = self._selected_profile_id()
         if not pid:
-            self._hint("请先选择要导出的配置文件", WARN)
             return
         self._flush_editors()
         prof = self.config.get_rule_profile(pid)
@@ -2663,10 +2874,10 @@ class ProfilesTab(ttk.Frame):
         safe_name = re.sub(r'[\\/:*?"<>|]+', "_", prof["name"]).strip() or "profile"
         path = filedialog.asksaveasfilename(
             parent=self,
-            title="导出配置文件",
+            title=t("profiles.export_dialog_title"),
             defaultextension=".json",
             initialfile="vrc-profile-%s-%s.json" % (safe_name, time.strftime("%Y%m%d")),
-            filetypes=[("JSON 配置文件", "*.json"), ("所有文件", "*.*")],
+            filetypes=[(t("common.json_files"), "*.json"), (t("common.all_files"), "*.*")],
         )
         if not path:
             return
@@ -2674,15 +2885,15 @@ class ProfilesTab(ttk.Frame):
             payload = self.config.export_rule_profile(pid)
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(payload, f, ensure_ascii=False, indent=2)
-            self._hint("已导出配置文件「%s」" % prof["name"], OK)
+            self._hint(t("profiles.hint.exported", name=prof["name"]), OK)
         except Exception as exc:
-            self._hint("导出失败：%s" % exc, ERR)
+            self._hint(t("profiles.hint.op_failed", err=exc), ERR)
 
     def _on_import(self):
         path = filedialog.askopenfilename(
             parent=self,
-            title="导入配置文件",
-            filetypes=[("JSON 配置文件", "*.json"), ("所有文件", "*.*")],
+            title=t("profiles.import_dialog_title"),
+            filetypes=[(t("common.json_files"), "*.json"), (t("common.all_files"), "*.*")],
         )
         if not path:
             return
@@ -2690,14 +2901,13 @@ class ProfilesTab(ttk.Frame):
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
         except (OSError, ValueError) as exc:
-            self._hint("导入失败：无法读取文件（%s）" % exc, ERR)
+            self._hint(t("settings.radar.import_read_err", err=exc), ERR)
             return
         try:
             created, skipped = self.config.import_rule_profile(data)
             self.refresh(select_id=created["id"])
             if callable(self.on_profile_changed):
                 self.on_profile_changed(activated=False)
-            note = "（跳过无效规则 %d 条）" % skipped if skipped else ""
-            self._hint("已导入为新配置文件「%s」%s" % (created["name"], note), OK)
+            self._hint(t("profiles.hint.imported", name=created["name"], skipped=skipped), OK)
         except Exception as exc:
-            self._hint("导入失败：%s" % exc, ERR)
+            self._hint(t("profiles.hint.op_failed", err=exc), ERR)

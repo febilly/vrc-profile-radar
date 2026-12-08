@@ -16,6 +16,8 @@ import webbrowser
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional
 
+import i18n
+from i18n import t
 import rules as rules_mod
 from rules import (
     Rule, KEYWORD, REGEX, LLM, EXCLUDE, MUTUAL, LANGUAGE,
@@ -127,12 +129,18 @@ class BasePlugin:
 
 class BuiltinKeywordPlugin(BasePlugin):
     id = "builtin_keyword"
-    name = "关键词规则引擎"
     version = "1.0.0"
     author = "System"
-    description = "内置插件：支持多字段关键词匹配（任意命中 / 全部命中）。"
     is_builtin = True
     source = "builtin"
+
+    @property
+    def name(self):
+        return t("plugins.builtin.keyword.name")
+
+    @property
+    def description(self):
+        return t("plugins.builtin.keyword.desc")
 
     def match(self, context, user_info: PluginUserInfo):
         if not context or not context.matcher:
@@ -149,7 +157,7 @@ class BuiltinKeywordPlugin(BasePlugin):
                     "plugin_id": self.id,
                     "tag_text": rule.name,
                     "tag_color": rule.color,
-                    "reason": "、".join(hits[:5]),
+                    "reason": i18n.list_sep().join(hits[:5]),
                     "type": KEYWORD,
                     "action": {"type": "detail"},
                 })
@@ -158,12 +166,18 @@ class BuiltinKeywordPlugin(BasePlugin):
 
 class BuiltinRegexPlugin(BasePlugin):
     id = "builtin_regex"
-    name = "正则表达式引擎"
     version = "1.0.0"
     author = "System"
-    description = "内置插件：支持基于正则表达式匹配个人资料与外部链接。"
     is_builtin = True
     source = "builtin"
+
+    @property
+    def name(self):
+        return t("plugins.builtin.regex.name")
+
+    @property
+    def description(self):
+        return t("plugins.builtin.regex.desc")
 
     def match(self, context, user_info: PluginUserInfo):
         if not context or not context.matcher:
@@ -180,7 +194,7 @@ class BuiltinRegexPlugin(BasePlugin):
                     "plugin_id": self.id,
                     "tag_text": rule.name,
                     "tag_color": rule.color,
-                    "reason": "、".join(hits[:5]),
+                    "reason": i18n.list_sep().join(hits[:5]),
                     "type": REGEX,
                     "action": {"type": "detail"},
                 })
@@ -189,12 +203,18 @@ class BuiltinRegexPlugin(BasePlugin):
 
 class BuiltinMutualFriendsPlugin(BasePlugin):
     id = "builtin_mutual_friends"
-    name = "共同好友分析引擎"
     version = "1.0.0"
     author = "System"
-    description = "内置插件：分析与当前玩家的共同好友关系；名称支持 {count} 占位符动态替换实际数量。"
     is_builtin = True
     source = "builtin"
+
+    @property
+    def name(self):
+        return t("plugins.builtin.mutual.name")
+
+    @property
+    def description(self):
+        return t("plugins.builtin.mutual.desc")
 
     def match_user_rule(self, context, rule, uid, player_name, profile):
         """单独执行一条共同好友规则检测，返回格式化好的匹配字典（含 {count} 替换）。"""
@@ -210,14 +230,14 @@ class BuiltinMutualFriendsPlugin(BasePlugin):
             matched_count = sum(1 for f in friends if (f.get("id") or f.get("userId")) in target_uids)
             hit = compare_count(rule.operator, matched_count, rule.count)
             actual_count = matched_count
-            reason = "指定共同好友 %d 人" % matched_count
+            reason = t("matcher.mutual_target_reason", count=matched_count)
         else:
             count = context.get_mutual_count(uid) if context else None
             if count is None:
                 return None
             hit = compare_count(rule.operator, count, rule.count)
             actual_count = count
-            reason = "共同好友 %d 人" % count
+            reason = t("matcher.mutual_reason", count=count)
 
         if not hit:
             return None
@@ -240,32 +260,50 @@ class BuiltinMutualFriendsPlugin(BasePlugin):
 
 class BuiltinLLMPlugin(BasePlugin):
     id = "builtin_llm"
-    name = "AI智能判断引擎"
     version = "1.0.0"
     author = "System"
-    description = "内置插件：使用大语言模型进行高语义维度的资料理解与匹配。"
     is_builtin = True
     source = "builtin"
+
+    @property
+    def name(self):
+        return t("plugins.builtin.llm.name")
+
+    @property
+    def description(self):
+        return t("plugins.builtin.llm.desc")
 
 
 class BuiltinExcludePlugin(BasePlugin):
     id = "builtin_exclude"
-    name = "排除与黑名单过滤"
     version = "1.0.0"
     author = "System"
-    description = "内置插件：排除自身、登录账号好友及指定名单用户。"
     is_builtin = True
     source = "builtin"
+
+    @property
+    def name(self):
+        return t("plugins.builtin.exclude.name")
+
+    @property
+    def description(self):
+        return t("plugins.builtin.exclude.desc")
 
 
 class BuiltinLanguagePlugin(BasePlugin):
     id = "builtin_language"
-    name = "语言筛选引擎"
     version = "1.0.0"
     author = "System"
-    description = "内置插件：按个人资料设置的语言筛选玩家（任意命中 / 全部命中，语言列表来自 VRChat API）。"
     is_builtin = True
     source = "builtin"
+
+    @property
+    def name(self):
+        return t("plugins.builtin.language.name")
+
+    @property
+    def description(self):
+        return t("plugins.builtin.language.desc")
 
     def match(self, context, user_info: PluginUserInfo):
         if not context or not context.matcher:
@@ -282,7 +320,7 @@ class BuiltinLanguagePlugin(BasePlugin):
                     "plugin_id": self.id,
                     "tag_text": rule.name,
                     "tag_color": rule.color,
-                    "reason": "、".join(hits[:5]),
+                    "reason": i18n.list_sep().join(hits[:5]),
                     "type": LANGUAGE,
                     "action": {"type": "detail"},
                 })

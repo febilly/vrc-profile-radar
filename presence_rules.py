@@ -603,7 +603,7 @@ def default_reminder_rules() -> List[dict]:
             ],
             "text": "{idle_min} 分钟没开口了",
             "append_radar_matches": False,
-            "play_sound": True,
+            "play_sound": False,
             "cooldown_minutes": 10,
         },
         {
@@ -616,7 +616,7 @@ def default_reminder_rules() -> List[dict]:
             ],
             "text": "这里只有你，考虑换个实例",
             "append_radar_matches": False,
-            "play_sound": True,
+            "play_sound": False,
             "cooldown_minutes": 15,
         },
     ]
@@ -687,7 +687,7 @@ def normalize_reminder_rule(raw: dict) -> dict:
         "conditions": conds,
         "text": str(d.get("text") or ""),
         "append_radar_matches": bool(d.get("append_radar_matches", False)),
-        "play_sound": bool(d.get("play_sound", True)),
+        "play_sound": bool(d.get("play_sound", False)),
         "cooldown_minutes": cooldown,
     }
 

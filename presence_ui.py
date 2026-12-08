@@ -912,7 +912,7 @@ class PresenceTab(ttk.Frame):
             "✓" if rule.get("enabled", True) else "×",
             short_text(rule.get("name", ""), 14),
             "%g 分钟" % float(rule.get("cooldown_minutes", 10)),
-            "开" if rule.get("play_sound", True) else "关",
+            "开" if rule.get("play_sound", False) else "关",
             short_text(cond_summary, 46),
         )
 
@@ -947,7 +947,7 @@ class PresenceTab(ttk.Frame):
             "conditions": [{"type": "speech_idle", "operator": ">=", "minutes": 10}],
             "text": "{idle_min} 分钟没开口了",
             "append_radar_matches": False,
-            "play_sound": True,
+            "play_sound": False,
             "cooldown_minutes": 10,
         }
         rules.append(new_r)
@@ -1005,7 +1005,7 @@ class PresenceTab(ttk.Frame):
         cool_var = tk.StringVar(value=str(rule.get("cooldown_minutes", 10)))
         ttk.Entry(opt_box, textvariable=cool_var, width=6).pack(side="left")
 
-        sound_var = tk.BooleanVar(value=bool(rule.get("play_sound", True)))
+        sound_var = tk.BooleanVar(value=bool(rule.get("play_sound", False)))
         ttk.Checkbutton(opt_box, text="播放提示音", variable=sound_var, command=lambda: flush_now()).pack(side="left", padx=(10, 0))
 
         en_var = tk.BooleanVar(value=bool(rule.get("enabled", True)))

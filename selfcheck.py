@@ -1501,10 +1501,22 @@ def test_presence_rules_and_engine():
         cfg = config_mod.Config(legacy_cfg_path)
         check("旧配置自动补全 radar.enabled=True", cfg.get("radar", "enabled") is True)
         check("旧配置自动补全 presence.auto_switch_enabled=False", cfg.get("presence", "auto_switch_enabled") is False)
+        check("旧配置自动补全 presence.reminder_enabled=True", cfg.get("presence", "reminder_enabled") is True)
+        check("默认雷达规则包含当前预设的 7 条规则",
+              [r["name"] for r in config_mod.EXAMPLE_RULES]
+              == ["有X(推特)链接", "排除", "VRChat创作者(AI判断)", "计科", "共同好友≥5", "兴趣-游戏", "rickroll"])
+        check("默认 AI 规则默认关闭",
+              next(r for r in config_mod.EXAMPLE_RULES if r["id"] == "example-llm")["enabled"] is False)
         check("旧配置自动补全默认状态规则(含兜底)", len(cfg.get("presence", "status_rules")) == 3)
         check("旧配置自动补全默认提醒规则", len(cfg.get("presence", "reminder_rules")) == 2)
         check("默认长时间未开口提醒规则默认关闭 append_radar_matches",
               all(r.get("append_radar_matches") is False for r in cfg.get("presence", "reminder_rules")))
+        check("默认提醒规则均默认关闭声音提醒",
+              all(r.get("play_sound") is False for r in cfg.get("presence", "reminder_rules")))
+        from presence_rules import normalize_reminder_rule
+        check("normalize_reminder_rule 缺省 play_sound 为 False",
+              normalize_reminder_rule({"name": "x"})["play_sound"] is False
+              and normalize_reminder_rule({"name": "x", "play_sound": True})["play_sound"] is True)
 
         # 5. PresenceEngine：状态规则优先级、保持期、高优先级抢占、防抖间隔、手动覆盖、提醒、401
         fake_clock = {"t": 1000.0, "wall": 1700000000.0}
@@ -2204,6 +2216,8 @@ def test_presence_ui_overlay_and_demo():
         check("demo.setup_presence 默认提醒规则关闭 append_radar_matches 且不改写用户配置",
               all(r.get("append_radar_matches") is False for r in eng2.get_reminder_rules())
               and cfg.get("presence", "reminder_rules")[0].get("append_radar_matches") is True)
+        check("demo.setup_presence 默认提醒规则均关闭声音提醒",
+              all(r.get("play_sound") is False for r in eng2.get_reminder_rules()))
         res_st = f_api2.update_status("usr_me", status="busy", status_description="A" * 40)
         check("FakeAPI.update_status 正确更新并截断到 32 字符",
               res_st["status"] == "busy" and len(res_st["statusDescription"]) == 32 and f_api2.get_me()["status"] == "busy")

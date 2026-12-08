@@ -514,7 +514,7 @@ class PresenceEngine:
                             "rule_id": rid,
                             "rule_name": rrule["name"],
                             "text": msg,
-                            "play_sound": bool(rrule.get("play_sound", True)),
+                            "play_sound": bool(rrule.get("play_sound", False)),
                         })
                 st["was_satisfied"] = all_ok
 

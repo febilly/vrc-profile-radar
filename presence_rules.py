@@ -77,6 +77,32 @@ def parse_instance_type(location: str) -> str:
     return "public"
 
 
+def classify_instance_privacy(location: str) -> Optional[str]:
+    """将实例归类为 'public'（仅 Public 与 Group Public）或 'private'（其余所有实例）。
+
+    无法解析有效实例位置时返回 None。
+    """
+    loc = (location or "").strip()
+    if not loc or "wrld_" not in loc or ":" not in loc:
+        return None
+    _world, rest = loc.split(":", 1)
+    if not rest.strip():
+        return None
+    lower = rest.lower()
+    if "~group(" in lower:
+        if "~groupaccesstype(public)" in lower:
+            return "public"
+        return "private"
+    if (
+        "~hidden(" in lower
+        or "~friends(" in lower
+        or "~private(" in lower
+        or "~canrequestinvite" in lower
+    ):
+        return "private"
+    return "public"
+
+
 def compare_num(op_str: str, actual: float, target: float) -> bool:
     fn = OPERATORS.get(op_str, operator.ge)
     try:

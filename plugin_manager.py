@@ -79,6 +79,12 @@ class PluginUserInfo:
             return self._context.get_mutual_friends(self.user_id)
         return None
 
+    def get_encounter(self) -> dict:
+        """获取与该玩家的相遇次数统计：{"total", "public", "private", "last_seen_at"}。"""
+        if self._context and hasattr(self._context, "get_encounter"):
+            return self._context.get_encounter(self.user_id)
+        return {"total": 0, "public": 0, "private": 0, "last_seen_at": 0.0}
+
 
 class BasePlugin:
     """插件基类。"""
@@ -418,6 +424,13 @@ class PluginManager:
             if me:
                 return self.matcher._get_mutual_friends_list(me, uid)
         return None
+
+    def get_encounter(self, uid: str) -> dict:
+        if self.matcher and hasattr(self.matcher, "get_encounter"):
+            return self.matcher.get_encounter(uid)
+        if self.cache and hasattr(self.cache, "get_encounter"):
+            return self.cache.get_encounter(uid)
+        return {"total": 0, "public": 0, "private": 0, "last_seen_at": 0.0}
 
     def is_disabled(self, plugin_id: str) -> bool:
         disabled = self.config.get("plugins", "disabled", default=[]) or []

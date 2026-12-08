@@ -425,14 +425,23 @@ class Overlay:
             more_lbl.pack(side="left", padx=(4, 0))
 
         row_widgets = [w for w in self._descendants(row) if not getattr(w, "_is_chip", False)]
+        tip_parts = []
+        enc = match.get("encounters") or {}
+        if enc.get("total"):
+            tip_parts.append("相遇 %d 次（公开 %d / 私人 %d）" % (
+                int(enc.get("total", 0)), int(enc.get("public", 0)), int(enc.get("private", 0))
+            ))
         reasons = "；".join("%s: %s" % (r.get("name", ""), r.get("reason", ""))
                             for r in rules if r.get("reason"))
+        if reasons:
+            tip_parts.append(reasons)
+        tooltip_text = "\n".join(tip_parts)
         for w in row_widgets:
             w.bind("<Button-1>", lambda e, m=match: self._show_detail(m))
             w.bind("<Enter>", lambda e, r=row: self._hover(r, True))
             w.bind("<Leave>", lambda e, r=row: self._hover(r, False))
-            if reasons:
-                self._tooltip(w, reasons)
+            if tooltip_text:
+                self._tooltip(w, tooltip_text)
 
     @staticmethod
     def _descendants(widget):
@@ -990,6 +999,20 @@ class Overlay:
             uid_row.pack(anchor="w", fill="x", pady=(3, 0))
             tk.Label(uid_row, text=uid, bg=BG, fg=FG_DIM, font=TINY_FONT).pack(side="left")
             make_copy_btn(uid_row, uid).pack(side="left", padx=(8, 0))
+
+        # 相遇次数统计（总次数 + 公开房 / 私人房）
+        enc = None
+        if uid and self.matcher and hasattr(self.matcher, "get_encounter"):
+            enc = self.matcher.get_encounter(uid)
+        if not enc:
+            enc = match.get("encounters") or {"total": 0, "public": 0, "private": 0}
+        enc_row = tk.Frame(info_box, bg=BG)
+        enc_row.pack(anchor="w", fill="x", pady=(3, 0))
+        enc_text = "相遇：共 %d 次（公开房 %d 次 · 私人房 %d 次）" % (
+            int(enc.get("total", 0)), int(enc.get("public", 0)), int(enc.get("private", 0))
+        )
+        win._encounter_label = tk.Label(enc_row, text=enc_text, bg=BG, fg=FG_DIM, font=TINY_FONT)
+        win._encounter_label.pack(side="left")
 
         # 命中规则
         for rule in match.get("rules", []):

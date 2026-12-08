@@ -2441,6 +2441,158 @@ def test_cache_retention_and_fetch_priority():
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def test_encounter_tracking():
+    print("== 相遇次数统计（公开房 / 私人房 & 去重 & 展示） ==")
+    from presence_rules import classify_instance_privacy
+
+    # 1. 实例公开/私人分类：仅 Public 和 Group Public 算公开，其余全算私人
+    check("Public 归类为 public",
+          classify_instance_privacy("wrld_11111111:12345~region(jp)") == "public")
+    check("Public + ageGate 归类为 public",
+          classify_instance_privacy("wrld_11111111:12345~region(jp)~ageGate") == "public")
+    check("Group Public 归类为 public",
+          classify_instance_privacy("wrld_11111111:12345~group(grp_1)~groupAccessType(public)~region(jp)") == "public")
+    check("Group Public 大小写不敏感",
+          classify_instance_privacy("wrld_11111111:12345~group(grp_1)~groupAccessType(Public)~region(us)") == "public")
+    check("Group+ 归类为 private",
+          classify_instance_privacy("wrld_11111111:12345~group(grp_1)~groupAccessType(plus)~region(jp)") == "private")
+    check("Group Members 归类为 private",
+          classify_instance_privacy("wrld_11111111:12345~group(grp_1)~groupAccessType(members)~region(jp)") == "private")
+    check("无 groupAccessType 的 Group 归类为 private",
+          classify_instance_privacy("wrld_11111111:12345~group(grp_1)~region(jp)") == "private")
+    check("Friends+ 归类为 private",
+          classify_instance_privacy("wrld_11111111:12345~hidden(usr_host)~region(jp)") == "private")
+    check("Friends 归类为 private",
+          classify_instance_privacy("wrld_11111111:12345~friends(usr_host)~region(jp)") == "private")
+    check("Invite+ 归类为 private",
+          classify_instance_privacy("wrld_11111111:12345~private(usr_host)~canRequestInvite~region(jp)") == "private")
+    check("Invite 归类为 private",
+          classify_instance_privacy("wrld_11111111:12345~private(usr_host)~region(jp)") == "private")
+    check("无效/空位置返回 None",
+          classify_instance_privacy("") is None and classify_instance_privacy("wrld_11111111") is None)
+
+    tmpdir = tempfile.mkdtemp()
+    try:
+        cfg = config_mod.Config(os.path.join(tmpdir, "config.json"))
+        cfg.set([
+            {"id": "kw", "name": "日语", "type": "keyword", "keywords": ["日语"], "enabled": True},
+        ], "rules")
+        cache = CacheStore(os.path.join(tmpdir, "cache.db"))
+
+        # 2. 通过 Matcher 日志事件累计各种实例中的相遇次数
+        matcher = Matcher(cfg, cache, api=None)
+        matcher.handle_log_event({"kind": "local", "name": "Me", "user_id": "usr_me", "time": "2026.12.05 10:00:00"})
+
+        visits = [
+            ("wrld_11111111:100~region(jp)", "2026.12.05 10:01:00"),                                     # public (#1)
+            ("wrld_11111111:101~group(grp_1)~groupAccessType(public)~region(jp)", "2026.12.05 10:10:00"),  # group public (#2)
+            ("wrld_11111111:102~group(grp_1)~groupAccessType(plus)~region(jp)", "2026.12.05 10:20:00"),    # private (#1)
+            ("wrld_11111111:103~group(grp_1)~groupAccessType(members)~region(jp)", "2026.12.05 10:30:00"), # private (#2)
+            ("wrld_11111111:104~hidden(usr_host)~region(jp)", "2026.12.05 10:40:00"),                      # private (#3)
+            ("wrld_11111111:105~friends(usr_host)~region(jp)", "2026.12.05 10:50:00"),                     # private (#4)
+            ("wrld_11111111:106~private(usr_host)~canRequestInvite~region(jp)", "2026.12.05 11:00:00"),    # private (#5)
+            ("wrld_11111111:107~private(usr_host)~region(jp)", "2026.12.05 11:10:00"),                     # private (#6)
+        ]
+
+        for idx, (loc, ts) in enumerate(visits):
+            matcher.handle_log_event({"kind": "world", "location": loc, "world_id": "wrld_11111111", "time": ts})
+            matcher.handle_log_event({"kind": "join", "name": "Me", "user_id": "usr_me", "time": ts})
+            matcher.handle_log_event({"kind": "join", "name": "Alice", "user_id": "usr_alice", "time": ts})
+            # 同一次房间内重复 join（例如断线重连）不应重复计数
+            if idx == 0:
+                matcher.handle_log_event({"kind": "leave", "name": "Alice", "user_id": "usr_alice", "time": ts})
+                matcher.handle_log_event({"kind": "join", "name": "Alice", "user_id": "usr_alice", "time": ts})
+
+        enc_alice = matcher.get_encounter("usr_alice")
+        check("总相遇次数与公开/私人拆分数准确",
+              enc_alice["total"] == 8 and enc_alice["public"] == 2 and enc_alice["private"] == 6,
+              repr(enc_alice))
+        enc_me = matcher.get_encounter("usr_me")
+        check("本机玩家不计入相遇次数",
+              enc_me["total"] == 0 and enc_me["public"] == 0 and enc_me["private"] == 0,
+              repr(enc_me))
+
+        # 3. 重启软件并从头重放同一份日志，不能重复累加
+        matcher_replay = Matcher(cfg, cache, api=None)
+        matcher_replay.handle_log_event({"kind": "local", "name": "Me", "user_id": "usr_me", "time": "2026.12.05 10:00:00"})
+        for loc, ts in visits:
+            matcher_replay.handle_log_event({"kind": "world", "location": loc, "world_id": "wrld_11111111", "time": ts})
+            matcher_replay.handle_log_event({"kind": "join", "name": "Alice", "user_id": "usr_alice", "time": ts})
+        enc_after_replay = matcher_replay.get_encounter("usr_alice")
+        check("重放旧日志不重复计数",
+              enc_after_replay["total"] == 8 and enc_after_replay["public"] == 2 and enc_after_replay["private"] == 6,
+              repr(enc_after_replay))
+
+        # 4. 清空简介缓存不清除相遇次数历史
+        cache.clear_profiles()
+        enc_after_clear = cache.get_encounter("usr_alice")
+        check("清空简介缓存保留相遇次数记录",
+              enc_after_clear["total"] == 8 and enc_after_clear["public"] == 2 and enc_after_clear["private"] == 6,
+              repr(enc_after_clear))
+
+        # 5. get_roster / _emit_matches / UI（详情弹窗与房间页）均携带并展示相遇统计
+        roster = matcher.get_roster()
+        alice_row = next((e for e in roster if e["user_id"] == "usr_alice"), None)
+        check("get_roster 携带相遇统计",
+              alice_row and alice_row.get("encounters", {}).get("total") == 8
+              and alice_row["encounters"]["public"] == 2 and alice_row["encounters"]["private"] == 6,
+              repr(alice_row))
+
+        emitted = []
+        matcher.sinks.append(emitted.append)
+        matcher._profiles["usr_alice"] = {"displayName": "Alice", "bio": "日语测试", "bioLinks": []}
+        matcher._apply_local_rules("usr_alice", matcher._profiles["usr_alice"])
+        matcher._emit_matches()
+        match_evs = [e for e in emitted if e.get("type") == "matches"]
+        m_alice = next((m for m in match_evs[-1]["matches"] if m["user_id"] == "usr_alice"), None) if match_evs else None
+        check("matches 事件携带相遇统计",
+              m_alice and m_alice.get("encounters", {}).get("total") == 8, repr(m_alice))
+
+        import tkinter as tk
+        from overlay import Overlay
+        from main_window import StatusTab
+        root = tk.Tk()
+        root.withdraw()
+        ov = None
+        win_detail = None
+        try:
+            ov = Overlay(root, cfg, matcher, open_main=lambda: None, on_quit=lambda: None)
+            win_detail = ov._show_detail(m_alice)
+            root.update()
+            lbl_txt = win_detail._encounter_label.cget("text")
+            check("详情弹窗显示总次数与公开/私人次数",
+                  "8" in lbl_txt and "公开房 2" in lbl_txt and "私人房 6" in lbl_txt, repr(lbl_txt))
+
+            tab = StatusTab(root, matcher)
+            tab._refresh()
+            rows = [tab.tree.item(iid, "values") for iid in tab.tree.get_children()]
+            alice_tree = next((r for r in rows if r and r[0] == "Alice"), None)
+            check("房间页显示相遇次数（公/私）",
+                  alice_tree is not None and len(alice_tree) >= 3 and alice_tree[2] == "8次 (2/6)",
+                  repr(alice_tree))
+            tab.destroy()
+        finally:
+            if win_detail is not None:
+                try:
+                    win_detail.destroy()
+                except Exception:
+                    pass
+            if ov is not None:
+                ov.destroy()
+            try:
+                for aid in root.tk.call("after", "info"):
+                    try:
+                        root.after_cancel(aid)
+                    except Exception:
+                        pass
+                root.update()
+            except Exception:
+                pass
+            root.destroy()
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def run():
     print("开始自检（不联网、不依赖 VRChat）\n")
     test_log_parsing()
@@ -2450,6 +2602,7 @@ def run():
     test_exclude_mutual_rules()
     test_cache()
     test_cache_retention_and_fetch_priority()
+    test_encounter_tracking()
     test_extract_json()
     test_config_backup()
     test_data_dir_properties()

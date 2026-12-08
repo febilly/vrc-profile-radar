@@ -1,4 +1,4 @@
-"""SQLite 本地缓存，三套互相独立：
+"""SQLite 本地存储，四套互相独立：
 
 1. 玩家简介缓存（profiles）：按"获取时间"判断有效期（默认 4 小时，可在设置里调）；
    过期后不会从数据库自动清除，仅在下一次使用时发现过期再调用 VRChat API 拉取并更新。
@@ -6,6 +6,9 @@
    只要简介和规则没变就一直复用（不重复花钱）；按数量上限（默认 10000 条）淘汰最久未用的。
 3. 共同好友缓存（mutual_counts / mutual_friends）：按 (Cookie 账号, 目标玩家) 存共同好友数量与列表，
    同样按获取时间判断有效期，过期后保留在库中，下次使用时发现过期再更新。
+4. 相遇次数记录（encounters / encounter_visits）：记录碰到每位玩家的总次数以及在公开房
+   （Public / Group Public）与私人房（其余所有实例）中分别碰到的次数，按实例访问去重，
+   重启重放日志不重复计数，清空资料缓存时也不会被删除。
 """
 import json
 import sqlite3
@@ -34,6 +37,19 @@ class CacheStore:
             "CREATE TABLE IF NOT EXISTS mutual_friends ("
             " me TEXT NOT NULL, user_id TEXT NOT NULL, friends TEXT NOT NULL,"
             " fetched_at REAL NOT NULL, PRIMARY KEY (me, user_id))"
+        )
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS encounters ("
+            " user_id TEXT PRIMARY KEY,"
+            " public_count INTEGER NOT NULL DEFAULT 0,"
+            " private_count INTEGER NOT NULL DEFAULT 0,"
+            " last_seen_at REAL NOT NULL DEFAULT 0)"
+        )
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS encounter_visits ("
+            " user_id TEXT NOT NULL, visit_key TEXT NOT NULL,"
+            " is_public INTEGER NOT NULL, seen_at REAL NOT NULL,"
+            " PRIMARY KEY (user_id, visit_key))"
         )
         self._conn.commit()
 
@@ -158,8 +174,82 @@ class CacheStore:
             self._conn.commit()
 
     def clear_profiles(self):
+        """清空简介与共同好友缓存（保留相遇次数历史记录）。"""
         with self._lock:
             self._conn.execute("DELETE FROM profiles")
             self._conn.execute("DELETE FROM mutual_counts")
             self._conn.execute("DELETE FROM mutual_friends")
             self._conn.commit()
+
+    # ---- 相遇次数记录（按 (user_id, visit_key) 去重，区分公开房 / 私人房） ----
+
+    def record_encounter(self, user_id, visit_key, is_public, seen_at=None):
+        """在指定实例访问 visit_key 中记录碰到一次 user_id。
+
+        同一 (user_id, visit_key) 只计一次，避免同房间断线重连或重启重放日志时重复累加。
+        返回 (是否新增计数, {"total", "public", "private", "last_seen_at"})。
+        """
+        if not user_id or not visit_key:
+            return False, self.get_encounter(user_id)
+        ts = float(seen_at if seen_at is not None else time.time())
+        pub_flag = 1 if is_public else 0
+        pub_inc = 1 if is_public else 0
+        priv_inc = 0 if is_public else 1
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT OR IGNORE INTO encounter_visits (user_id, visit_key, is_public, seen_at) "
+                "VALUES (?, ?, ?, ?)",
+                (user_id, visit_key, pub_flag, ts),
+            )
+            inserted = cur.rowcount > 0
+            if inserted:
+                self._conn.execute(
+                    "INSERT INTO encounters (user_id, public_count, private_count, last_seen_at) "
+                    "VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(user_id) DO UPDATE SET "
+                    " public_count = encounters.public_count + excluded.public_count,"
+                    " private_count = encounters.private_count + excluded.private_count,"
+                    " last_seen_at = MAX(encounters.last_seen_at, excluded.last_seen_at)",
+                    (user_id, pub_inc, priv_inc, ts),
+                )
+                self._conn.commit()
+        return inserted, self.get_encounter(user_id)
+
+    def get_encounter(self, user_id):
+        """返回 {"total": 总次数, "public": 公开房次数, "private": 私人房次数, "last_seen_at": 最近时间}。"""
+        if not user_id:
+            return {"total": 0, "public": 0, "private": 0, "last_seen_at": 0.0}
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT public_count, private_count, last_seen_at FROM encounters WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+        if not row:
+            return {"total": 0, "public": 0, "private": 0, "last_seen_at": 0.0}
+        pub, priv, last_seen = int(row[0]), int(row[1]), float(row[2])
+        return {"total": pub + priv, "public": pub, "private": priv, "last_seen_at": last_seen}
+
+    def get_encounters(self, user_ids):
+        """批量查询多位玩家的相遇统计，返回 {user_id: {"total", "public", "private", "last_seen_at"}}。"""
+        uids = [u for u in set(user_ids or ()) if u]
+        if not uids:
+            return {}
+        out = {}
+        with self._lock:
+            for i in range(0, len(uids), 500):
+                batch = uids[i:i + 500]
+                placeholders = ",".join("?" for _ in batch)
+                rows = self._conn.execute(
+                    "SELECT user_id, public_count, private_count, last_seen_at "
+                    "FROM encounters WHERE user_id IN (%s)" % placeholders,
+                    batch,
+                ).fetchall()
+                for uid, pub, priv, last_seen in rows:
+                    pub_i, priv_i = int(pub), int(priv)
+                    out[uid] = {
+                        "total": pub_i + priv_i,
+                        "public": pub_i,
+                        "private": priv_i,
+                        "last_seen_at": float(last_seen),
+                    }
+        return out

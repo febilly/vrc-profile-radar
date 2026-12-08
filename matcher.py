@@ -20,6 +20,7 @@ from rules import (
     Rule, KEYWORD, REGEX, LLM, EXCLUDE, MUTUAL, compare_count, format_rule_display_name
 )
 from plugin_manager import PluginManager, PluginUserInfo
+from presence_rules import classify_instance_privacy
 from llm_matcher import LLMMatcher, LLMNotConfigured
 from vrchat_api import VRChatAPIError
 
@@ -30,6 +31,18 @@ _FETCH_KIND_ORDER = {
     "mutual_count": 1,
     "mutual_friends": 2,
 }
+
+
+def _parse_log_timestamp(ts_str):
+    """解析 VRChat 日志时间戳 'YYYY.MM.DD HH:MM:SS' -> Unix 秒，无法解析时回退当前时间。"""
+    if isinstance(ts_str, (int, float)):
+        return float(ts_str)
+    if isinstance(ts_str, str) and ts_str:
+        try:
+            return time.mktime(time.strptime(ts_str.strip(), "%Y.%m.%d %H:%M:%S"))
+        except ValueError:
+            pass
+    return time.time()
 
 
 def parse_mutual_count(data):
@@ -126,6 +139,10 @@ class Matcher:
         self.location = ""
         self.world_name = ""
         self.room_entered_at = None
+        self._visit_key = ""
+        self._visit_privacy = None  # "public" | "private" | None
+        self._visit_seq = 0
+        self._visit_recorded = set()
         self._cookie_error = False
         self._llm_warned = False
 
@@ -164,13 +181,28 @@ class Matcher:
                 "instance": self.world_name or self.location,
             })
 
+    def get_encounter(self, uid):
+        """查询某位玩家的相遇次数统计：{"total", "public", "private", "last_seen_at"}。"""
+        if uid and self.cache is not None and hasattr(self.cache, "get_encounter"):
+            return self.cache.get_encounter(uid)
+        return {"total": 0, "public": 0, "private": 0, "last_seen_at": 0.0}
+
     def _emit_matches(self):
         with self._lock:
-            self.emit({
-                "type": "matches",
-                "matches": [dict(m, rules=list(m["rules"])) for m in self._matches.values()],
-                "players": len(self._players),
-            })
+            raw_matches = [dict(m, rules=list(m["rules"])) for m in self._matches.values()]
+            players_count = len(self._players)
+        if raw_matches and self.cache is not None and hasattr(self.cache, "get_encounters"):
+            enc_map = self.cache.get_encounters([m.get("user_id") for m in raw_matches])
+            for m in raw_matches:
+                uid = m.get("user_id")
+                m["encounters"] = enc_map.get(uid) or {
+                    "total": 0, "public": 0, "private": 0, "last_seen_at": 0.0,
+                }
+        self.emit({
+            "type": "matches",
+            "matches": raw_matches,
+            "players": players_count,
+        })
 
     # ---- 生命周期 ----
 
@@ -232,6 +264,17 @@ class Matcher:
                 if ev.get("world_id"):
                     self.location = self.location or ev["world_id"]
                 self.room_entered_at = self._time_fn()
+                self._visit_seq += 1
+                ev_time = (ev.get("time") or "").strip() if isinstance(ev.get("time"), str) else ""
+                self._visit_privacy = classify_instance_privacy(self.location)
+                if self.location and self._visit_privacy in ("public", "private"):
+                    if ev_time:
+                        self._visit_key = "%s@%s" % (self.location, ev_time)
+                    else:
+                        self._visit_key = "%s#seq:%d" % (self.location, self._visit_seq)
+                else:
+                    self._visit_key = ""
+                self._visit_recorded.clear()
                 self._players.clear()
                 self._matches.clear()
                 self._profiles.clear()
@@ -247,6 +290,9 @@ class Matcher:
                 self.location = ""
                 self.world_name = ""
                 self.room_entered_at = None
+                self._visit_key = ""
+                self._visit_privacy = None
+                self._visit_recorded.clear()
                 self._players.clear()
                 self._matches.clear()
                 self._profiles.clear()
@@ -257,9 +303,32 @@ class Matcher:
                 self.world_name = ev.get("name", "")
             self._status(None)  # 刷新实例名显示
         elif kind == "join":
-            key = ev.get("user_id") or ("name:" + ev.get("name", ""))
+            uid = ev.get("user_id", "")
+            name = ev.get("name", "")
+            key = uid or ("name:" + name)
+            record_args = None
             with self._lock:
-                self._players[key] = {"name": ev.get("name", ""), "user_id": ev.get("user_id", "")}
+                self._players[key] = {"name": name, "user_id": uid}
+                is_self = bool(
+                    (uid and uid == self._local_uid)
+                    or (not self._local_uid and self._local_name and name and name == self._local_name)
+                )
+                if (
+                    uid
+                    and not is_self
+                    and self._visit_key
+                    and self._visit_privacy in ("public", "private")
+                    and uid not in self._visit_recorded
+                ):
+                    self._visit_recorded.add(uid)
+                    record_args = (
+                        uid,
+                        self._visit_key,
+                        self._visit_privacy == "public",
+                        _parse_log_timestamp(ev.get("time")),
+                    )
+            if record_args is not None and self.cache is not None and hasattr(self.cache, "record_encounter"):
+                self.cache.record_encounter(*record_args)
             self._schedule_scan()
         elif kind == "leave":
             key = ev.get("user_id") or ("name:" + ev.get("name", ""))
@@ -1109,7 +1178,17 @@ class Matcher:
                         for r in match.get("rules", [])
                     ]
                 roster.append(entry)
-            return roster
+        enc_map = (
+            self.cache.get_encounters([e["user_id"] for e in roster if e["user_id"]])
+            if self.cache is not None and hasattr(self.cache, "get_encounters")
+            else {}
+        )
+        for entry in roster:
+            uid = entry["user_id"]
+            entry["encounters"] = enc_map.get(uid) or {
+                "total": 0, "public": 0, "private": 0, "last_seen_at": 0.0,
+            }
+        return roster
 
     def get_summary(self):
         """状态页顶栏信息：实例名、人数、匹配数、上次扫描时间。"""

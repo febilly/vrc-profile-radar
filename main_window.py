@@ -1053,12 +1053,13 @@ class StatusTab(ttk.Frame):
         self.summary = ttk.Label(self, text="尚未进入实例", style="Dim.TLabel")
         self.summary.pack(fill="x", pady=(0, 6))
 
-        columns = ("name", "status", "rules", "bio")
+        columns = ("name", "status", "encounters", "rules", "bio")
         self.tree = ttk.Treeview(self, columns=columns, show="headings", selectmode="none")
-        for col, text, width in (("name", "玩家", theme.px(140)),
-                                 ("status", "状态", theme.px(90)),
-                                 ("rules", "命中的规则", theme.px(240)),
-                                 ("bio", "简介（限宽）", theme.px(240))):
+        for col, text, width in (("name", "玩家", theme.px(130)),
+                                 ("status", "状态", theme.px(80)),
+                                 ("encounters", "相遇（公/私）", theme.px(110)),
+                                 ("rules", "命中的规则", theme.px(210)),
+                                 ("bio", "简介（限宽）", theme.px(210))):
             self.tree.heading(col, text=text)
             self.tree.column(col, width=width, anchor="w")
         self.tree.pack(fill="both", expand=True)
@@ -1125,6 +1126,14 @@ class StatusTab(ttk.Frame):
             ) or "—"
             name = entry["name"] or "(未知)"
             status = entry["status"]
+            enc = entry.get("encounters") or {}
+            enc_total = int(enc.get("total", 0))
+            if status == "本机" or enc_total <= 0:
+                enc_text = "—"
+            else:
+                enc_text = "%d次 (%d/%d)" % (
+                    enc_total, int(enc.get("public", 0)), int(enc.get("private", 0))
+                )
             bio = entry.get("bio", "") or "—"
             if status == "本机":
                 name += "（你）"
@@ -1135,7 +1144,7 @@ class StatusTab(ttk.Frame):
                 tags.append("local")
             if status == "获取失败":
                 tags.append("failed")
-            self.tree.insert("", "end", values=(name, status, rules_text, bio), tags=tags)
+            self.tree.insert("", "end", values=(name, status, enc_text, rules_text, bio), tags=tags)
 
 
 class RulePickDialog(tk.Toplevel):

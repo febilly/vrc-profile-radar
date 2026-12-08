@@ -232,15 +232,19 @@ def segmented(parent, options, var, on_change=None):
     return seg
 
 
+def _single_line(text):
+    return re.sub(r"\s+", " ", str(text or "")).strip()
+
+
 def rule_summary(rule):
     rtype = rule.get("type")
     sep = i18n.list_sep()
     if rtype == KEYWORD:
-        return short_text(sep.join(rule.get("keywords") or []), 14)
+        return _single_line(sep.join(rule.get("keywords") or []))
     if rtype == REGEX:
-        return short_text(rule.get("pattern") or "", 14)
+        return _single_line(rule.get("pattern") or "")
     if rtype == LLM:
-        return short_text(rule.get("prompt") or "", 14)
+        return _single_line(rule.get("prompt") or "")
     if rtype == EXCLUDE:
         parts = []
         if rule.get("exclude_self"):
@@ -264,11 +268,11 @@ def rule_summary(rule):
         if not langs:
             return t("rule_editor.summary.lang_none")
         prefix = t("rule_editor.summary.lang_all_prefix") if rule.get("mode") == "all" else ""
-        return short_text(prefix + sep.join(langs), 14)
+        return _single_line(prefix + sep.join(langs))
     for k in ("server_domain", "admin_url_template", "pattern", "description"):
         v = rule.get(k)
         if v:
-            return short_text(str(v), 16)
+            return _single_line(v)
     return t("rule_type.plugin")
 
 
@@ -282,7 +286,7 @@ def tree_values(rule, matcher=None):
     if not type_name:
         type_name = rtype
     return ("✓" if rule.get("enabled", True) else "×",
-            short_text(rule.get("name", ""), 10),
+            _single_line(rule.get("name", "")),
             type_name,
             rule_summary(rule))
 
@@ -672,14 +676,14 @@ class RuleEditor(ttk.Frame):
 
         columns = ("enabled", "name", "type", "summary")
         self.tree = ttk.Treeview(self, columns=columns, show="headings", height=7, selectmode="browse")
-        for col, text, width in (
-            ("enabled", t("rule_editor.col.enabled"), 44),
-            ("name", t("rule_editor.col.name"), 140),
-            ("type", t("rule_editor.col.type"), 70),
-            ("summary", t("rule_editor.col.summary"), 220),
+        for col, text, width, stretch in (
+            ("enabled", t("rule_editor.col.enabled"), theme.px(44), False),
+            ("name", t("rule_editor.col.name"), theme.px(190), False),
+            ("type", t("rule_editor.col.type"), theme.px(92), False),
+            ("summary", t("rule_editor.col.summary"), theme.px(420), True),
         ):
             self.tree.heading(col, text=text)
-            self.tree.column(col, width=width, anchor="w")
+            self.tree.column(col, width=width, minwidth=theme.px(40), anchor="w", stretch=stretch)
         self.tree.pack(fill="x")
         self.tree.tag_configure("dim", foreground=FG_DIM)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)

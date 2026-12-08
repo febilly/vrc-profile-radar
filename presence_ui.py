@@ -860,10 +860,10 @@ class PresenceTab(_EngineRuleTab):
         return (
             "▶" if is_active else "",
             "✓" if rule.get("enabled", True) else "×",
-            short_text(name, 14),
+            name,
             status_short_label(rule.get("status", "join me")),
             "%ds" % int(rule.get("hold_seconds", 0)),
-            short_text(cond_summary, 42),
+            cond_summary,
         )
 
     def _reload_status_tree(self):
@@ -1390,10 +1390,10 @@ class ReminderTab(_EngineRuleTab):
         ) or t("presence.rem.no_cond")
         return (
             "✓" if rule.get("enabled", True) else "×",
-            short_text(rule.get("name", ""), 14),
+            rule.get("name", ""),
             t("presence.rem.cooldown_fmt", val=float(rule.get("cooldown_minutes", 10))),
             t("common.on") if rule.get("play_sound", False) else t("common.off"),
-            short_text(cond_summary, 46),
+            cond_summary,
         )
 
     def _reload_reminder_tree(self):

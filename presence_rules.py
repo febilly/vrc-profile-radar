@@ -746,6 +746,24 @@ def presence_rules_payload(status_rules: List[dict], reminder_rules: List[dict])
     }
 
 
+def status_rules_payload(status_rules: List[dict]) -> dict:
+    return {
+        "app": "vrc-social-assistant",
+        "kind": "presence_rules",
+        "version": 1,
+        "status_rules": [normalize_status_rule(r) for r in (status_rules or [])],
+    }
+
+
+def reminder_rules_payload(reminder_rules: List[dict]) -> dict:
+    return {
+        "app": "vrc-social-assistant",
+        "kind": "presence_rules",
+        "version": 1,
+        "reminder_rules": [normalize_reminder_rule(r) for r in (reminder_rules or [])],
+    }
+
+
 def load_presence_rules_payload(data: Any) -> Tuple[List[dict], List[dict], int]:
     """解析导入的状态切换规则文件。返回 (status_rules, reminder_rules, skipped_count)。"""
     if not isinstance(data, dict):

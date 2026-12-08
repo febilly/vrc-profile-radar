@@ -1,4 +1,4 @@
-"""主面板：雷达 / 状态切换 / 配置文件 / 通用设置 四大顶层选项卡。
+"""主面板：雷达 / 状态切换 / 提醒 / 配置文件 / 通用设置 五大顶层选项卡。
 
 所有更改即时生效并自动保存（内存立即更新、写盘防抖合并、副作用去抖应用），无保存按钮。
 与悬浮窗分离：悬浮窗只负责游戏内显示匹配结果与底部状态栏；主面板负责配置，关掉即退出。
@@ -64,7 +64,12 @@ OP_FROM_DISPLAY = {"≥": ">=", ">": ">", "=": "=", "≤": "<=", "<": "<"}
 OP_TO_DISPLAY = {v: k for k, v in OP_FROM_DISPLAY.items()}
 
 INT_KEYS = {("llm", "batch_size"), ("llm", "concurrency"), ("llm", "result_cache_max")}
-FLOAT_KEYS = {("api", "requests_per_second"), ("scan", "debounce_seconds"), ("api", "profile_cache_hours")}
+FLOAT_KEYS = {
+    ("api", "requests_per_second"),
+    ("scan", "debounce_seconds"),
+    ("api", "profile_cache_hours"),
+    ("presence", "voice_threshold"),
+}
 APPLY_DEBOUNCE_MS = 500
 WRITEBACK_DEBOUNCE_MS = 300
 
@@ -207,27 +212,33 @@ class MainWindow:
         self.radar_notebook.add(self.radar_settings_tab, text=" 雷达设置 ")
         self.radar_notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
 
-        # ---- 2. 状态切换 ----
+        # ---- 2. 状态切换 & 3. 提醒 ----
         if presence_engine is not None:
             try:
-                from presence_ui import PresenceTab
+                from presence_ui import PresenceTab, ReminderTab
                 self.presence_tab = PresenceTab(
                     self.notebook, config, presence_engine, matcher=matcher,
                     get_api=lambda: self.matcher.api,
                 )
+                self.reminder_tab = ReminderTab(
+                    self.notebook, config, presence_engine, matcher=matcher,
+                    get_api=lambda: self.matcher.api,
+                )
             except ImportError:
-                self.presence_tab = self._build_presence_placeholder()
+                self.presence_tab = self._build_placeholder("状态切换模块初始化中…")
+                self.reminder_tab = self._build_placeholder("提醒模块初始化中…")
         else:
-            self.presence_tab = self._build_presence_placeholder()
+            self.presence_tab = self._build_placeholder("状态切换模块初始化中…")
+            self.reminder_tab = self._build_placeholder("提醒模块初始化中…")
 
-        # ---- 3. 配置文件（多套规则方案：仅涵盖雷达/状态切换/提醒规则） ----
+        # ---- 4. 配置文件（多套规则方案：仅涵盖雷达/状态切换/提醒规则） ----
         self.profiles_tab = ProfilesTab(
             self.notebook, config,
             on_before_switch=self._flush_all_rule_editors,
             on_profile_changed=self._on_profile_changed,
         )
 
-        # ---- 4. 通用设置 ----
+        # ---- 5. 通用设置 ----
         self.general_settings_tab = GeneralSettingsTab(
             self.notebook, config, matcher, self.apply_hooks, overlay=overlay,
         )
@@ -235,6 +246,7 @@ class MainWindow:
 
         self.notebook.add(self.radar_tab, text=" 雷达 ")
         self.notebook.add(self.presence_tab, text=" 状态切换 ")
+        self.notebook.add(self.reminder_tab, text=" 提醒 ")
         self.notebook.add(self.profiles_tab, text=" 配置文件 ")
         self.notebook.add(self.general_settings_tab, text=" 通用设置 ")
         self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
@@ -250,15 +262,16 @@ class MainWindow:
             title += "（演示模式）"
         self.top.title(title)
 
-    def _build_presence_placeholder(self):
+    def _build_placeholder(self, text):
         frame = ttk.Frame(self.notebook, padding=16)
-        ttk.Label(frame, text="状态切换模块初始化中…", style="Dim.TLabel").pack(anchor="w")
+        ttk.Label(frame, text=text, style="Dim.TLabel").pack(anchor="w")
         return frame
 
     def select_tab(self, tab_name):
         mapping = {
             "radar": self.radar_tab,
             "presence": self.presence_tab,
+            "reminder": self.reminder_tab,
             "profiles": self.profiles_tab,
             "general": self.general_settings_tab,
         }
@@ -269,8 +282,10 @@ class MainWindow:
     def _flush_all_rule_editors(self):
         if hasattr(self, "rule_editor") and getattr(self.rule_editor, "_pending_wb", None):
             self.rule_editor._flush_wb()
-        if hasattr(self, "presence_tab") and hasattr(self.presence_tab, "flush_pending"):
-            self.presence_tab.flush_pending()
+        for tab_attr in ("presence_tab", "reminder_tab"):
+            tab = getattr(self, tab_attr, None)
+            if tab is not None and hasattr(tab, "flush_pending"):
+                tab.flush_pending()
 
     def _on_tab_changed(self, event=None):
         self._flush_all_rule_editors()
@@ -290,12 +305,16 @@ class MainWindow:
                 self.rule_editor.reload_from_config()
             except Exception:
                 pass
-        if hasattr(self, "presence_tab") and hasattr(self.presence_tab, "reload_from_config"):
-            try:
-                self.presence_tab.reload_from_config()
-            except Exception:
-                pass
-        elif self.presence_engine is not None:
+        reloaded_engine = False
+        for tab_attr in ("presence_tab", "reminder_tab"):
+            tab = getattr(self, tab_attr, None)
+            if tab is not None and hasattr(tab, "reload_from_config"):
+                try:
+                    tab.reload_from_config()
+                    reloaded_engine = True
+                except Exception:
+                    pass
+        if not reloaded_engine and self.presence_engine is not None:
             if getattr(self.presence_engine, "_demo_reminder_rules", None) is not None:
                 self.presence_engine._demo_reminder_rules = None
             self.presence_engine.reload_settings()
@@ -325,11 +344,13 @@ class MainWindow:
                 self.status_tab._refresh()
             except Exception:
                 pass
-        if hasattr(self, "presence_tab") and hasattr(self.presence_tab, "refresh_radar_rules"):
-            try:
-                self.presence_tab.refresh_radar_rules()
-            except Exception:
-                pass
+        for tab_attr in ("presence_tab", "reminder_tab"):
+            tab = getattr(self, tab_attr, None)
+            if tab is not None and hasattr(tab, "refresh_radar_rules"):
+                try:
+                    tab.refresh_radar_rules()
+                except Exception:
+                    pass
 
     def _on_rules_imported(self):
         self.rule_editor.reload_from_config()
@@ -1509,6 +1530,7 @@ class _BaseSettingsTab(ttk.Frame):
         ("llm", "result_cache_max"): "LLM结果缓存上限",
         ("api", "requests_per_second"): "API 请求频率",
         ("scan", "debounce_seconds"): "进房防抖",
+        ("presence", "voice_threshold"): "说话阈值",
     }
 
     def __init__(self, parent, config, matcher, apply_hooks):
@@ -1573,6 +1595,8 @@ class _BaseSettingsTab(ttk.Frame):
             except ValueError:
                 self._hint("「%s」需为数字，暂保留原值" % self._key_label(key), WARN)
                 return
+            if key == ("presence", "voice_threshold"):
+                value = max(0.0, min(1.0, value))
         else:
             value = raw
         self.config.set(value, *key, defer=True)
@@ -1644,7 +1668,7 @@ class RadarSettingsTab(_BaseSettingsTab):
         ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 3))
         ttk.Label(
             box,
-            text="关闭后不再拉取玩家资料，悬浮窗隐藏命中列表；房间人数/好友等基础信息仍保留供「状态切换」使用。",
+            text="关闭后不再拉取玩家资料，悬浮窗隐藏命中列表；房间人数/好友等基础信息仍保留供「状态切换」与「提醒」使用。",
             style="Dim.TLabel",
             wraplength=theme.px(560),
         ).grid(row=1, column=0, columnspan=2, sticky="w")
@@ -1770,8 +1794,9 @@ class GeneralSettingsTab(_BaseSettingsTab):
         self.overlay = overlay
         self._cookie_section(self.page, r=0)
         self._overlay_section(self.page, r=1)
-        self._data_section(self.page, r=2)
-        self._footer(self.page, r=3)
+        self._osc_section(self.page, r=2)
+        self._data_section(self.page, r=3)
+        self._footer(self.page, r=4)
 
     def _cookie_section(self, page, r):
         box = self._section(page, r, "VRChat Cookie（浏览器登录 vrchat.com 后 F12 → 应用 → Cookie 复制）")
@@ -1823,6 +1848,24 @@ class GeneralSettingsTab(_BaseSettingsTab):
         self._chip_lines_seg.pack(side="left")
         ttk.Label(lines_box, text="（每行 %d 个标签，放不下的换行显示，超出行数的折叠为 +N）"
                   % CHIPS_PER_LINE, style="Dim.TLabel").pack(side="left", padx=(8, 0))
+
+    def _osc_section(self, page, r):
+        box = self._section(page, r, "OSC 与语音检测（状态切换与提醒共用）")
+        ttk.Label(box, text="说话阈值（Voice）").grid(row=0, column=0, sticky="e", padx=(0, 8), pady=3)
+        th_row = ttk.Frame(box)
+        th_row.grid(row=0, column=1, sticky="w", pady=3)
+        key = ("presence", "voice_threshold")
+        th_val = str(self.config.get(*key, default=0.05))
+        var = tk.StringVar(value=th_val)
+        self.vars[key] = var
+        ent = ttk.Entry(th_row, textvariable=var, width=8)
+        ent.pack(side="left")
+        var.trace_add("write", lambda *_: self._on_var(key))
+        ttk.Label(
+            th_row,
+            text="（0~1，OSC 参数 Voice 超过此值才算在说话，默认 0.05）",
+            style="Dim.TLabel",
+        ).pack(side="left", padx=(6, 0))
 
     def _data_section(self, page, r):
         box = self._section(page, r, "数据目录与自动备份")

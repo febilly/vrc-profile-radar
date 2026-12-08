@@ -2040,7 +2040,7 @@ def test_presence_rules_and_engine():
 
 
 def test_mainwindow_tabs():
-    print("== 主面板三标签页重组（雷达 / 状态切换 / 通用设置） ==")
+    print("== 主面板五标签页（雷达 / 状态切换 / 提醒 / 配置文件 / 通用设置） ==")
     import tkinter as tk
     import theme
     from main_window import MainWindow
@@ -2058,19 +2058,29 @@ def test_mainwindow_tabs():
         matcher = Matcher(cfg, cache, api=None)
         win = MainWindow(root, cfg, matcher, apply_hooks=[matcher.reload_settings])
         top_tabs = [win.notebook.tab(t, "text").strip() for t in win.notebook.tabs()]
-        check("顶层包含四大标签页(雷达/状态切换/配置文件/通用设置)",
-              top_tabs == ["雷达", "状态切换", "配置文件", "通用设置"], repr(top_tabs))
+        check("顶层包含五大标签页(雷达/状态切换/提醒/配置文件/通用设置)",
+              top_tabs == ["雷达", "状态切换", "提醒", "配置文件", "通用设置"], repr(top_tabs))
         check("主窗口标题标出当前激活配置文件名",
               "[默认]" in win.top.title(), repr(win.top.title()))
         radar_tabs = [win.radar_notebook.tab(t, "text").strip() for t in win.radar_notebook.tabs()]
         check("雷达子页包含 规则/房间/插件/雷达设置", radar_tabs == ["规则", "房间", "插件", "雷达设置"], repr(radar_tabs))
         win.select_tab("presence")
         check("select_tab 支持切换到状态切换页", win.notebook.index(win.notebook.select()) == 1)
+        win.select_tab("reminder")
+        check("select_tab 支持切换到提醒页", win.notebook.index(win.notebook.select()) == 2)
         win.select_tab("profiles")
-        check("select_tab 支持切换到配置文件页", win.notebook.index(win.notebook.select()) == 2)
+        check("select_tab 支持切换到配置文件页", win.notebook.index(win.notebook.select()) == 3)
         win.radar_settings_tab.vars[("radar", "enabled")].set(False)
         win.radar_settings_tab._on_radar_toggle()
         check("取消勾选启用雷达即时写入配置并更新 matcher", cfg.get("radar", "enabled") is False and matcher.radar_enabled is False)
+
+        # 通用设置中的说话阈值配置项与 [0, 1] 钳位
+        check("通用设置包含说话阈值配置项", ("presence", "voice_threshold") in win.general_settings_tab.vars)
+        win.general_settings_tab.vars[("presence", "voice_threshold")].set("0.12")
+        check("通用设置修改说话阈值即时写入配置", abs(float(cfg.get("presence", "voice_threshold")) - 0.12) < 1e-6)
+        win.general_settings_tab.vars[("presence", "voice_threshold")].set("1.8")
+        check("说话阈值超上限时自动钳位到 1.0", abs(float(cfg.get("presence", "voice_threshold")) - 1.0) < 1e-6)
+
     finally:
         if win is not None:
             try:
@@ -2099,7 +2109,7 @@ def test_presence_ui_overlay_and_demo():
     from main_window import MainWindow
     from presence_osc import PresenceOSC, PARAM_MUTE, PARAM_AFK, PARAM_VOICE
     from presence_engine import PresenceEngine
-    from presence_ui import PresenceTab
+    from presence_ui import PresenceTab, ReminderTab
 
     tmpdir = tempfile.mkdtemp()
     root = tk.Tk()
@@ -2141,8 +2151,22 @@ def test_presence_ui_overlay_and_demo():
                          overlay=ov, presence_engine=engine)
 
         check("主面板加载真实 PresenceTab", isinstance(win.presence_tab, PresenceTab))
+        check("主面板加载真实独立 ReminderTab", isinstance(win.reminder_tab, ReminderTab))
         sub_tabs = [win.presence_tab.sub_notebook.tab(t, "text").strip() for t in win.presence_tab.sub_notebook.tabs()]
-        check("状态切换包含三个子页(状态规则/提醒规则/切换记录)", sub_tabs == ["状态规则", "提醒规则", "切换记录"], repr(sub_tabs))
+        check("状态切换仅包含两个子页(状态规则/切换记录)", sub_tabs == ["状态规则", "切换记录"], repr(sub_tabs))
+
+        # 验证独立提醒页：开关同步、传感器指示不含 Cookie、规则列表与实时条件刷新
+        win.reminder_tab.refresh_live()
+        root.update()
+        check("提醒页传感器状态条不含 Cookie 项", "cookie" not in win.reminder_tab.sensor_strip._pills)
+        check("提醒页包含默认提醒规则", len(win.reminder_tab.reminder_tree.get_children()) == 2)
+        win.reminder_tab.reminder_tree.selection_set("remind-idle-talk")
+        win.reminder_tab._on_select_reminder_rule()
+        win.reminder_tab.refresh_live()
+        root.update()
+        check("提醒页条件编辑器实时渲染评估状态",
+              win.reminder_tab._reminder_cond_editor is not None
+              and len(win.reminder_tab._reminder_cond_editor._row_widgets) >= 1)
 
         # 选中 status-chatting，验证实时绿 ✓，然后切为空闲验证红 ✕
         win.presence_tab.status_tree.selection_set("status-chatting")
@@ -2759,7 +2783,7 @@ def test_rule_profiles():
                   win.top.title() == "VRC 社交助手 · [挂机模式]", repr(win.top.title()))
             check("激活空白配置后雷达规则列表与提醒规则列表同步清空",
                   len(win.rule_editor.tree.get_children()) == 0
-                  and len(win.presence_tab.reminder_tree.get_children()) == 0)
+                  and len(win.reminder_tab.reminder_tree.get_children()) == 0)
 
             # 重命名当前激活配置 -> 标题同步更新
             cfg.rename_rule_profile(p_blank["id"], "深夜挂机")

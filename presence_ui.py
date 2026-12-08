@@ -1,7 +1,11 @@
-"""「状态切换」主面板选项卡：实时状态总览 + 状态规则 / 提醒规则 / 切换记录。
+"""「状态切换」与「提醒」顶层主面板选项卡及复用组件。
 
-遵循深色主题与高 DPI 规范，列表 + 表单交互风格与雷达规则编辑器保持一致：
-所有更改即时写回配置并自动保存，无需保存按钮；条件行原地刷新绿 ✓ / 红 ✕ 实时值，不破坏输入焦点。
+结构：
+- ConditionListEditor：可复用的 14 种触发条件编辑器（带实时绿 ✓ / 红 ✕ 刷新）
+- SensorStatusStrip：可复用的运行状态指示条（VRChat / OSC / 说话检测 / 可选 Cookie）与告警区
+- _EngineRuleTab：基于 PresenceEngine 的规则选项卡基类（防抖写回 + 定时轮询 + 销毁清理）
+- PresenceTab：「状态切换」顶层选项卡（状态灯总览 + 状态规则 / 切换记录）
+- ReminderTab：「提醒」顶层选项卡（提醒总开关 + 提醒规则列表与条件编辑）
 """
 import copy
 import json
@@ -28,9 +32,10 @@ from presence_rules import (
     new_presence_rule_id,
     normalize_reminder_rules,
     normalize_status_rules,
-    presence_rules_payload,
     reminder_rule_signature,
+    reminder_rules_payload,
     status_rule_signature,
+    status_rules_payload,
     summarize_condition,
 )
 
@@ -408,44 +413,243 @@ class ConditionListEditor(ttk.Frame):
             self._lbl(parent, summarize_condition(cond)).pack(side="left")
 
 
-class PresenceTab(ttk.Frame):
-    """「状态切换」顶层选项卡：实时监控面板 + 状态规则 / 提醒规则 / 切换记录。"""
+class SensorStatusStrip(ttk.Frame):
+    """可复用的运行状态指示条（VRChat / OSC / 说话检测 / 可选 Cookie）与右侧告警文本。"""
 
-    def __init__(self, parent, config, engine, matcher=None, get_api=None):
+    def __init__(self, parent, keys=("vrc", "osc", "voice")):
+        super().__init__(parent)
+        self._keys = tuple(keys)
+        self._pills = {}
+        self.detail_text = ""
+        self._feedback_until = 0.0
+
+        dot_sz = theme.px(8)
+        for key in self._keys:
+            pill = ttk.Frame(self)
+            pill.pack(side="left", padx=(0, 14))
+            c = tk.Canvas(pill, width=dot_sz, height=dot_sz, bg=BG, highlightthickness=0)
+            c.pack(side="left", padx=(0, 4))
+            lbl = ttk.Label(pill, text="", style="Dim.TLabel")
+            lbl.pack(side="left")
+            self._pills[key] = (c, lbl)
+            for w in (pill, c, lbl):
+                theme.add_tooltip(w, lambda: self.detail_text)
+
+        self.warn_lbl = ttk.Label(self, text="", foreground=WARN)
+        self.warn_lbl.pack(side="left", padx=(6, 0))
+
+    def _set_pill(self, key, text, color):
+        entry = self._pills.get(key)
+        if not entry:
+            return
+        c, lbl = entry
+        c.delete("all")
+        d = theme.px(8) - 1
+        c.create_oval(0, 0, d, d, fill=color, outline="")
+        lbl.config(text=text)
+
+    def show_feedback(self, text, color=OK, duration=4.0):
+        self._feedback_until = time.monotonic() + float(duration)
+        self.warn_lbl.config(text=text, foreground=color)
+
+    def refresh(self, st, include_pause=False, include_cookie=False):
+        osc = st.get("osc") or {}
+        gray = "#5c6066"
+        vrc_on = bool(st.get("vrc_running"))
+        self._set_pill("vrc", "VRChat", OK if vrc_on else gray)
+
+        if not vrc_on:
+            osc_str, osc_color = "等待游戏", gray
+        elif osc.get("osc_online"):
+            osc_str, osc_color = "在线(%s)" % _fmt_age(osc.get("last_message_age")), OK
+        else:
+            osc_str, osc_color = "未收到消息", WARN
+        self._set_pill("osc", "OSC", osc_color)
+
+        if osc.get("is_speaking"):
+            self._set_pill("voice", "正在说话", OK)
+        elif osc.get("voice_received"):
+            self._set_pill("voice", "已沉默 %s" % _fmt_duration(osc.get("idle_seconds", 0)), OK)
+        else:
+            self._set_pill("voice", "说话检测", WARN if vrc_on else gray)
+
+        cookie = st.get("cookie_valid")
+        if "cookie" in self._pills:
+            self._set_pill("cookie", "Cookie", OK if cookie is True else (gray if cookie is None else WARN))
+
+        mute_val = osc.get("mute_self")
+        afk_val = osc.get("afk")
+        mute_str = "未知" if mute_val is None else ("是" if mute_val else "否")
+        afk_str = "未知" if afk_val is None else ("是" if afk_val else "否")
+        idle_disp = _fmt_duration(osc.get("idle_seconds", 0)) if osc.get("voice_received") else "未收到 Voice"
+        ages = osc.get("param_ages") or {}
+
+        head_parts = ["VRChat: %s" % ("运行中" if vrc_on else "未运行"), "OSC: %s" % osc_str]
+        if include_cookie:
+            api_str = "正常" if cookie is True else ("未知" if cookie is None else "未就绪")
+            head_parts.append("Cookie: %s" % api_str)
+        self.detail_text = "\n".join([
+            " · ".join(head_parts),
+            "说话空闲: %s%s · Voice: %.2f" % (
+                idle_disp,
+                " [正在说话]" if osc.get("is_speaking") else "",
+                float(osc.get("voice", 0.0)),
+            ),
+            "MuteSelf: %s · AFK: %s" % (mute_str, afk_str),
+            "参数最后收到：Voice %s · MuteSelf %s · AFK %s" % (
+                _fmt_age(ages.get("Voice")), _fmt_age(ages.get("MuteSelf")), _fmt_age(ages.get("AFK")),
+            ),
+        ])
+
+        # 按优先级显示最相关的告警（临时导入/导出反馈期间不覆盖）
+        if include_pause and st.get("manual_override_paused"):
+            self.warn_lbl.config(text="⏸ 检测到手动改状态，已暂停自动切换", foreground=WARN)
+        elif include_pause and st.get("timed_pause_remaining", 0) > 0:
+            self.warn_lbl.config(
+                text="⏸ 已暂停自动切换（剩余 %s）" % _fmt_duration(st["timed_pause_remaining"]),
+                foreground=WARN,
+            )
+        elif vrc_on and not osc.get("osc_online"):
+            self.warn_lbl.config(text="⚠ 收不到 VRChat 的 OSC（请在游戏动作菜单开启 OSC）", foreground=WARN)
+        elif vrc_on and not osc.get("voice_received"):
+            self.warn_lbl.config(text="⚠ 收不到 VRChat 的 Voice（检查 OSC）", foreground=WARN)
+        elif include_cookie and st.get("api_error"):
+            self.warn_lbl.config(text="⚠ %s" % st["api_error"], foreground=ERR)
+        elif osc.get("start_error"):
+            self.warn_lbl.config(text="⚠ OSC服务异常: %s" % osc["start_error"], foreground=ERR)
+        elif time.monotonic() >= self._feedback_until:
+            self.warn_lbl.config(text="")
+
+
+class _EngineRuleTab(ttk.Frame):
+    """基于 PresenceEngine 的规则选项卡基类：防抖写回、定时刷新与销毁清理。"""
+
+    def __init__(self, parent, config, engine, matcher=None, get_api=None, poll_interval_ms=500):
         super().__init__(parent, padding=6)
         self.config = config
         self.engine = engine
         self.matcher = matcher
         self.get_api = get_api or (lambda: None)
+        self._poll_interval_ms = int(poll_interval_ms)
 
         self._loading_globals = False
         self._pending_wb = {}
         self._wb_after = None
         self._poll_after = None
         self._destroyed = False
+        self.bind("<Destroy>", self._on_destroy, add="+")
+
+    def _make_more_menu_btn(self, parent, tooltip, items):
+        """创建右上角「⋯」更多操作按钮与深色弹出菜单。"""
+        menu = tk.Menu(
+            self, tearoff=0, bg=BG_CARD, fg=FG,
+            activebackground="#34435c", activeforeground=FG, bd=0,
+        )
+        for label, cmd in items:
+            menu.add_command(label=label, command=cmd)
+        more_btn = ttk.Button(
+            parent, text="⋯", style="Tool.TButton", width=3,
+            command=lambda: menu.tk_popup(
+                more_btn.winfo_rootx(), more_btn.winfo_rooty() + more_btn.winfo_height()
+            ),
+        )
+        theme.add_tooltip(more_btn, tooltip)
+        return more_btn, menu
+
+    def _queue_wb(self, key, fn):
+        self._pending_wb[key] = fn
+        if self._wb_after:
+            self.after_cancel(self._wb_after)
+        self._wb_after = self.after(WRITEBACK_DEBOUNCE_MS, self.flush_pending)
+
+    def flush_pending(self):
+        if self._wb_after:
+            self.after_cancel(self._wb_after)
+            self._wb_after = None
+        fns = list(self._pending_wb.values())
+        self._pending_wb.clear()
+        for fn in fns:
+            try:
+                fn()
+            except Exception:
+                pass
+
+    def _clear_pending_wb(self):
+        if self._wb_after:
+            try:
+                self.after_cancel(self._wb_after)
+            except Exception:
+                pass
+            self._wb_after = None
+        self._pending_wb.clear()
+
+    def _start_polling(self, initial_delay_ms=200):
+        self._poll_after = self.after(initial_delay_ms, self._poll)
+
+    def _on_destroy(self, event=None):
+        if event is None or event.widget is self:
+            self._cancel_afters()
+
+    def _cancel_afters(self):
+        self._destroyed = True
+        for attr in ("_poll_after", "_wb_after"):
+            aid = getattr(self, attr, None)
+            if aid:
+                try:
+                    self.after_cancel(aid)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+
+    def _poll(self):
+        self._poll_after = None
+        if self._destroyed:
+            return
+        try:
+            if not self.winfo_exists():
+                return
+            self.refresh_live()
+        except Exception:
+            pass
+        try:
+            if not self._destroyed and self.winfo_exists():
+                self._poll_after = self.after(self._poll_interval_ms, self._poll)
+        except tk.TclError:
+            pass
+
+    def refresh_live(self):
+        raise NotImplementedError
+
+    def refresh_radar_rules(self):
+        pass
+
+    def reload_from_config(self):
+        pass
+
+
+class PresenceTab(_EngineRuleTab):
+    """「状态切换」顶层选项卡：实时状态灯总览 + 状态规则 / 切换记录。"""
+
+    def __init__(self, parent, config, engine, matcher=None, get_api=None):
+        super().__init__(parent, config, engine, matcher=matcher, get_api=get_api)
         self._selected_status_id = None
-        self._selected_reminder_id = None
         self._last_active_rule_id = None
         self._last_history_len = -1
         self._last_history_head = None
-        self._feedback_until = 0.0
 
         self._status_cond_editor = None
-        self._reminder_cond_editor = None
         self._status_form_rule_id = None
-        self._reminder_form_rule_id = None
 
         self._build_live_panel()
         self._build_sub_tabs()
-        self.bind("<Destroy>", self._on_destroy, add="+")
-        self._poll_after = self.after(200, self._poll)
+        self._start_polling()
 
     # =====================================================================
-    # 顶部常驻实时状态面板与总开关
+    # 顶部常驻实时状态面板与状态切换开关
     # =====================================================================
 
     def _build_live_panel(self):
-        """顶部实时面板：一眼看当前状态；连接细节收进悬停提示，有问题时才显示警告。"""
+        """顶部实时面板：一眼看当前状态灯；连接细节收进悬停提示，有问题时才显示警告。"""
         box = ttk.Frame(self, padding=(4, 2, 4, 6))
         box.pack(fill="x")
 
@@ -463,66 +667,41 @@ class PresenceTab(ttk.Frame):
         self.live_rule_lbl = ttk.Label(row0, text="", style="Dim.TLabel")
         self.live_rule_lbl.pack(side="left", padx=(10, 0))
 
-        more_btn = ttk.Button(row0, text="⋯", style="Tool.TButton", width=3,
-                              command=lambda: self._more_menu.tk_popup(
-                                  more_btn.winfo_rootx(), more_btn.winfo_rooty() + more_btn.winfo_height()))
+        more_btn, self._more_menu = self._make_more_menu_btn(
+            row0,
+            tooltip="导入 / 导出状态规则",
+            items=[
+                ("导出状态规则…", self._export_status_rules),
+                ("导入状态规则…", self._import_status_rules),
+            ],
+        )
         more_btn.pack(side="right")
-        theme.add_tooltip(more_btn, "导入 / 导出状态切换规则")
-        self._more_menu = tk.Menu(self, tearoff=0, bg=BG_CARD, fg=FG,
-                                  activebackground="#34435c", activeforeground=FG, bd=0)
-        self._more_menu.add_command(label="导出规则…", command=self._export_presence_rules)
-        self._more_menu.add_command(label="导入规则…", command=self._import_presence_rules)
-        # 暂停/恢复合并成一个按钮：暂停中显示「恢复」，否则显示「暂停 30 分钟」
+
         self.pause_btn = ttk.Button(row0, text="暂停 30 分钟", style="Tool.TButton", width=14,
                                     command=self._on_pause_toggle)
         self.pause_btn.pack(side="right", padx=(0, 6))
 
-        # 第 2 行：连接状态小圆点（悬停看详细数值）+ 仅在有问题时出现的警告
-        row1 = ttk.Frame(box)
-        row1.pack(fill="x", pady=(6, 6))
-        self._pills = {}
-        for key in ("vrc", "osc", "voice", "cookie"):
-            pill = ttk.Frame(row1)
-            pill.pack(side="left", padx=(0, 14))
-            c = tk.Canvas(pill, width=theme.px(8), height=theme.px(8), bg=BG, highlightthickness=0)
-            c.pack(side="left", padx=(0, 4))
-            lbl = ttk.Label(pill, text="", style="Dim.TLabel")
-            lbl.pack(side="left")
-            self._pills[key] = (c, lbl)
-            for w in (pill, c, lbl):
-                theme.add_tooltip(w, lambda: self._live_detail)
-        self._live_detail = ""
-        self.live_api_warn_lbl = ttk.Label(row1, text="", foreground=WARN)
-        self.live_api_warn_lbl.pack(side="left", padx=(6, 0))
+        # 第 2 行：连接状态小圆点（VRChat / OSC / 说话检测 / Cookie）+ 警告区
+        self.sensor_strip = SensorStatusStrip(box, keys=("vrc", "osc", "voice", "cookie"))
+        self.sensor_strip.pack(fill="x", pady=(6, 6))
+        self.live_api_warn_lbl = self.sensor_strip.warn_lbl
 
-        # 第 3 行：总开关与两个全局参数
+        # 第 3 行：自动切换总开关与最短切换间隔（说话阈值统一放在「通用设置」）
         row2 = ttk.Frame(box)
         row2.pack(fill="x")
         self.auto_switch_var = tk.BooleanVar(value=self.engine.is_auto_switch_enabled())
         ttk.Checkbutton(row2, text="自动切换状态", variable=self.auto_switch_var,
                         command=self._on_auto_switch_toggle).pack(side="left")
-        self.reminder_var = tk.BooleanVar(value=self.engine.is_reminder_enabled())
-        ttk.Checkbutton(row2, text="提醒", variable=self.reminder_var,
-                        command=self._on_reminder_toggle).pack(side="left", padx=(14, 0))
 
         self.interval_var = tk.StringVar(value=str(self.config.get("presence", "min_switch_interval", default=60)))
         ttk.Label(row2, text="秒", style="Dim.TLabel").pack(side="right", padx=(3, 0))
         iv_entry = ttk.Entry(row2, textvariable=self.interval_var, width=5)
         iv_entry.pack(side="right")
         iv_lbl = ttk.Label(row2, text="切换间隔", style="Dim.TLabel")
-        iv_lbl.pack(side="right", padx=(16, 4))
-        self.interval_var.trace_add("write", lambda *_: self._on_global_num())
+        iv_lbl.pack(side="right", padx=(0, 4))
+        self.interval_var.trace_add("write", lambda *_: self._on_interval_change())
         for w in (iv_entry, iv_lbl):
             theme.add_tooltip(w, "两次自动切换之间至少间隔多少秒，避免状态来回跳")
-
-        self.threshold_var = tk.StringVar(value=str(self.config.get("presence", "voice_threshold", default=0.05)))
-        th_entry = ttk.Entry(row2, textvariable=self.threshold_var, width=5)
-        th_entry.pack(side="right")
-        th_lbl = ttk.Label(row2, text="说话阈值", style="Dim.TLabel")
-        th_lbl.pack(side="right", padx=(0, 4))
-        self.threshold_var.trace_add("write", lambda *_: self._on_global_num())
-        for w in (th_entry, th_lbl):
-            theme.add_tooltip(w, "OSC 参数 Voice 超过这个值（0~1）才算在说话")
 
         ttk.Separator(self).pack(fill="x", pady=(0, 6))
 
@@ -531,16 +710,9 @@ class PresenceTab(ttk.Frame):
         d = self._dot_size - 1
         self.live_dot.create_oval(0, 0, d, d, fill=color, outline="")
 
-    def _set_pill(self, key, text, color):
-        c, lbl = self._pills[key]
-        c.delete("all")
-        d = theme.px(8) - 1
-        c.create_oval(0, 0, d, d, fill=color, outline="")
-        lbl.config(text=text)
-
     def live_detail_text(self):
         """连接状态的详细数值（悬停提示里显示的内容）。"""
-        return self._live_detail
+        return self.sensor_strip.detail_text
 
     def _on_pause_toggle(self):
         st = self.engine.get_state()
@@ -553,27 +725,18 @@ class PresenceTab(ttk.Frame):
     def _on_auto_switch_toggle(self):
         self.engine.set_auto_switch_enabled(bool(self.auto_switch_var.get()))
 
-    def _on_reminder_toggle(self):
-        self.config.set(bool(self.reminder_var.get()), "presence", "reminder_enabled")
-        self.engine.reload_settings()
-
-    def _on_global_num(self):
+    def _on_interval_change(self):
         if self._loading_globals:
             return
         try:
-            th = max(0.0, min(1.0, float(self.threshold_var.get())))
-            self.config.set(th, "presence", "voice_threshold", defer=True)
-        except ValueError:
-            pass
-        try:
             iv = max(0, int(float(self.interval_var.get())))
             self.config.set(iv, "presence", "min_switch_interval", defer=True)
+            self.engine.reload_settings()
         except ValueError:
             pass
-        self.engine.reload_settings()
 
     # =====================================================================
-    # 三个子标签页：状态规则 / 提醒规则 / 切换记录
+    # 两个子标签页：状态规则 / 切换记录
     # =====================================================================
 
     def _build_sub_tabs(self):
@@ -581,16 +744,13 @@ class PresenceTab(ttk.Frame):
         self.sub_notebook.pack(fill="both", expand=True)
 
         self.status_rules_frame = ttk.Frame(self.sub_notebook, padding=6)
-        self.reminder_rules_frame = ttk.Frame(self.sub_notebook, padding=6)
         self.history_frame = ttk.Frame(self.sub_notebook, padding=6)
 
         self.sub_notebook.add(self.status_rules_frame, text=" 状态规则 ")
-        self.sub_notebook.add(self.reminder_rules_frame, text=" 提醒规则 ")
         self.sub_notebook.add(self.history_frame, text=" 切换记录 ")
         self.sub_notebook.bind("<<NotebookTabChanged>>", lambda _e: self.flush_pending())
 
         self._build_status_rules_tab()
-        self._build_reminder_rules_tab()
         self._build_history_tab()
 
     # ---- 状态规则子页 ----
@@ -858,7 +1018,273 @@ class PresenceTab(ttk.Frame):
         ov_text_var.trace_add("write", queue)
         update_len()
 
-    # ---- 提醒规则子页 ----
+    # ---- 切换记录子页 ----
+
+    def _build_history_tab(self):
+        bar = ttk.Frame(self.history_frame)
+        bar.pack(fill="x", pady=(0, 5))
+        _btn(bar, "清空记录", self._clear_history).pack(side="left")
+        self.history_count_lbl = ttk.Label(bar, text="最近最多保留 50 条", style="Dim.TLabel")
+        self.history_count_lbl.pack(side="right")
+
+        cols = ("time", "rule", "change", "reason")
+        self.history_tree = ttk.Treeview(self.history_frame, columns=cols, show="headings", selectmode="none")
+        for col, text, w in (
+            ("time", "时间", theme.px(80)),
+            ("rule", "规则", theme.px(130)),
+            ("change", "状态变更", theme.px(260)),
+            ("reason", "原因", theme.px(240)),
+        ):
+            self.history_tree.heading(col, text=text)
+            self.history_tree.column(col, width=w, anchor="w")
+        scroll = ttk.Scrollbar(self.history_frame, orient="vertical", command=self.history_tree.yview)
+        self.history_tree.configure(yscrollcommand=scroll.set)
+        self.history_tree.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+
+    def _clear_history(self):
+        self.engine.clear_history()
+        self._refresh_history(force=True)
+
+    def _refresh_history(self, force=False):
+        hist = self.engine.get_history()
+        head = (hist[0].get("time"), hist[0].get("reason")) if hist else None
+        if not force and len(hist) == self._last_history_len and head == self._last_history_head:
+            return
+        self._last_history_len = len(hist)
+        self._last_history_head = head
+
+        self.history_count_lbl.config(text="共 %d 条（最多保留 50 条）" % len(hist))
+        self.history_tree.delete(*self.history_tree.get_children())
+        for item in hist:
+            t_str = time.strftime("%H:%M:%S", time.localtime(item.get("time", time.time())))
+            fs = item.get("from_status") or "-"
+            ts = item.get("to_status") or "-"
+            td = item.get("to_desc") or ""
+            change = "%s → %s" % (fs, ts) + (("「%s」" % short_text(td, 16)) if td else "")
+            self.history_tree.insert("", "end", values=(
+                t_str,
+                item.get("rule") or "-",
+                change,
+                item.get("reason") or "",
+            ))
+
+    # =====================================================================
+    # 导入导出 / 刷新 / 同步
+    # =====================================================================
+
+    def _export_status_rules(self):
+        self.flush_pending()
+        path = filedialog.asksaveasfilename(
+            parent=self, title="导出状态规则", defaultextension=".json",
+            initialfile="status-rules-" + time.strftime("%Y%m%d") + ".json",
+            filetypes=[("JSON 规则文件", "*.json"), ("所有文件", "*.*")],
+        )
+        if not path:
+            return
+        payload = status_rules_payload(self._status_rules())
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+            self.sensor_strip.show_feedback("已导出 %d 条状态规则" % len(payload["status_rules"]), OK)
+        except OSError as exc:
+            self.sensor_strip.show_feedback("导出失败: %s" % exc, ERR)
+
+    def _import_status_rules(self):
+        self.flush_pending()
+        path = filedialog.askopenfilename(
+            parent=self, title="导入状态规则",
+            filetypes=[("JSON 规则文件", "*.json"), ("所有文件", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError) as exc:
+            self.sensor_strip.show_feedback("导入失败: %s" % exc, ERR)
+            return
+
+        new_s, _new_r, skipped_invalid = load_presence_rules_payload(data)
+        if not new_s:
+            self.sensor_strip.show_feedback("文件中没有可导入的状态规则", WARN)
+            return
+
+        cur_s = self._status_rules()
+        s_sigs = {status_rule_signature(r) for r in cur_s}
+        s_ids = {r["id"] for r in cur_s}
+        s_added, s_dup = 0, 0
+        for r in new_s:
+            if r.get("is_fallback"):
+                continue
+            sig = status_rule_signature(r)
+            if sig in s_sigs:
+                s_dup += 1
+                continue
+            if r["id"] in s_ids:
+                r["id"] = new_presence_rule_id("srule")
+            cur_s.insert(max(0, len(cur_s) - 1), r)
+            s_sigs.add(sig)
+            s_ids.add(r["id"])
+            s_added += 1
+
+        if s_added:
+            self._save_status_rules(cur_s)
+        self.sensor_strip.show_feedback(
+            "导入状态规则 %d 条（跳过重复 %d 条，无效 %d 条）" % (s_added, s_dup, skipped_invalid),
+            OK if s_added else WARN,
+        )
+
+    def refresh_radar_rules(self):
+        if self._status_cond_editor is not None:
+            self._status_cond_editor.refresh_radar_choices()
+
+    def reload_from_config(self):
+        """切换配置文件后彻底刷新状态规则列表与编辑表单。"""
+        self._clear_pending_wb()
+        self._selected_status_id = None
+
+        self._loading_globals = True
+        try:
+            self.interval_var.set(str(self.config.get("presence", "min_switch_interval", default=60)))
+        finally:
+            self._loading_globals = False
+
+        self._reload_status_tree()
+        s_children = self.status_tree.get_children()
+        if s_children:
+            self.status_tree.selection_set(s_children[0])
+            self._on_select_status_rule()
+        else:
+            self._status_cond_editor = None
+            for w in self.status_form_holder.winfo_children():
+                w.destroy()
+
+        self.refresh_radar_rules()
+        self.engine.reload_settings()
+        self.refresh_live()
+
+    def refresh_live(self):
+        st = self.engine.get_state()
+
+        # 同步外部修改过的自动切换开关（如演示脚本或悬浮窗菜单修改）
+        self._loading_globals = True
+        try:
+            if bool(self.auto_switch_var.get()) != bool(st["auto_switch_enabled"]):
+                self.auto_switch_var.set(bool(st["auto_switch_enabled"]))
+        finally:
+            self._loading_globals = False
+
+        # 状态灯 + 目标状态 + 命中规则
+        self._draw_dot(st["dot_color"])
+        self.live_status_lbl.config(text=st["effective_status_label"] or "-")
+        rule_bits = ["命中「%s」" % (st["active_rule_name"] or "-")]
+        if st["hold_remaining"] > 0:
+            rule_bits.append("保持剩余 %ds" % round(st["hold_remaining"]))
+        if not st["auto_switch_enabled"]:
+            rule_bits.append("自动切换未开启，仅预览")
+        self.live_rule_lbl.config(text=" · ".join(rule_bits))
+
+        # 暂停/恢复按钮：自动切换关闭时无意义，置灰
+        paused = st["manual_override_paused"] or st["timed_pause_remaining"] > 0
+        self.pause_btn.configure(
+            text="恢复自动切换" if paused else "暂停 30 分钟",
+            style="Accent.TButton" if paused else "Tool.TButton",
+            state="normal" if (paused or st["auto_switch_enabled"]) else "disabled",
+        )
+
+        # 连接状态与告警
+        self.sensor_strip.refresh(st, include_pause=True, include_cookie=True)
+
+        # 刷新状态规则树中的「▶ 当前」标记
+        active_id = st["active_rule_id"]
+        if active_id != self._last_active_rule_id:
+            self._last_active_rule_id = active_id
+            for r in self._status_rules():
+                rid = r["id"]
+                if self.status_tree.exists(rid):
+                    tags = ("active_rule",) if rid == active_id else (() if r.get("enabled", True) else ("dim",))
+                    self.status_tree.item(rid, values=self._status_tree_values(r, active_id), tags=tags)
+
+        # 原地更新条件行的绿 ✓ / 红 ✕ 实时值
+        rule_eval = st.get("rule_eval") or {}
+        if self._status_cond_editor is not None and self._status_form_rule_id in rule_eval:
+            self._status_cond_editor.update_live_eval(rule_eval[self._status_form_rule_id].get("conds"))
+
+        # 刷新切换记录
+        self._refresh_history()
+
+
+class ReminderTab(_EngineRuleTab):
+    """「提醒」顶层选项卡：提醒总开关 + 传感器状态条 + 提醒规则列表与条件编辑器。"""
+
+    def __init__(self, parent, config, engine, matcher=None, get_api=None):
+        super().__init__(parent, config, engine, matcher=matcher, get_api=get_api)
+        self._selected_reminder_id = None
+        self._reminder_cond_editor = None
+        self._reminder_form_rule_id = None
+
+        self._build_header_panel()
+        self._build_reminder_body()
+        self._start_polling()
+
+    # =====================================================================
+    # 顶部控制栏与传感器指示
+    # =====================================================================
+
+    def _build_header_panel(self):
+        box = ttk.Frame(self, padding=(4, 2, 4, 6))
+        box.pack(fill="x")
+
+        row0 = ttk.Frame(box)
+        row0.pack(fill="x")
+        self.reminder_var = tk.BooleanVar(value=self.engine.is_reminder_enabled())
+        ttk.Checkbutton(
+            row0, text="启用提醒", variable=self.reminder_var,
+            command=self._on_reminder_toggle,
+        ).pack(side="left")
+
+        self.summary_lbl = ttk.Label(row0, text="", style="Dim.TLabel")
+        self.summary_lbl.pack(side="left", padx=(12, 0))
+
+        more_btn, self._more_menu = self._make_more_menu_btn(
+            row0,
+            tooltip="导入 / 导出提醒规则",
+            items=[
+                ("导出提醒规则…", self._export_reminder_rules),
+                ("导入提醒规则…", self._import_reminder_rules),
+            ],
+        )
+        more_btn.pack(side="right")
+
+        # 提醒只依赖 VRChat / OSC / 说话检测，不展示无关的 Cookie 与状态切换暂停提示
+        self.sensor_strip = SensorStatusStrip(box, keys=("vrc", "osc", "voice"))
+        self.sensor_strip.pack(fill="x", pady=(6, 0))
+        self.live_warn_lbl = self.sensor_strip.warn_lbl
+
+        ttk.Separator(self).pack(fill="x", pady=(0, 6))
+
+    def live_detail_text(self):
+        return self.sensor_strip.detail_text
+
+    def _on_reminder_toggle(self):
+        if self._loading_globals:
+            return
+        self.config.set(bool(self.reminder_var.get()), "presence", "reminder_enabled")
+        self.engine.reload_settings()
+        self._update_summary()
+
+    def _update_summary(self):
+        rules = self._reminder_rules()
+        enabled_cnt = sum(1 for r in rules if r.get("enabled", True))
+        if not self.reminder_var.get():
+            self.summary_lbl.config(text="提醒已关闭（共 %d 条规则）" % len(rules))
+        else:
+            self.summary_lbl.config(text="已启用 %d/%d 条规则 · 触发时悬浮窗底部高亮提示" % (enabled_cnt, len(rules)))
+
+    # =====================================================================
+    # 提醒规则列表与编辑表单
+    # =====================================================================
 
     def _reminder_rules(self):
         return normalize_reminder_rules(self.config.get("presence", "reminder_rules", default=None))
@@ -871,20 +1297,26 @@ class PresenceTab(ttk.Frame):
         if select_id:
             self._selected_reminder_id = select_id
         self._reload_reminder_tree()
+        self._update_summary()
         self.engine.reload_settings()
 
-    def _build_reminder_rules_tab(self):
-        bar = ttk.Frame(self.reminder_rules_frame)
+    def _build_reminder_body(self):
+        body = ttk.Frame(self, padding=(4, 0, 4, 2))
+        body.pack(fill="both", expand=True)
+
+        bar = ttk.Frame(body)
         bar.pack(fill="x", pady=(0, 5))
         _btn(bar, "＋新增提醒规则", self._add_reminder_rule).pack(side="left")
         _btn(bar, "复制", self._copy_reminder_rule).pack(side="left", padx=(4, 0))
         _btn(bar, "删除", self._del_reminder_rule).pack(side="left", padx=(4, 0))
         _btn(bar, "上移", lambda: self._move_reminder_rule(-1)).pack(side="left", padx=(10, 0))
         _btn(bar, "下移", lambda: self._move_reminder_rule(1)).pack(side="left", padx=(4, 0))
-        ttk.Label(bar, text="上升沿触发（条件从不满足变为满足且过冷却期）", style="Dim.TLabel").pack(side="right")
+        trig_tip = ttk.Label(bar, text="ⓘ 上升沿触发", style="Dim.TLabel", cursor="question_arrow")
+        trig_tip.pack(side="right")
+        theme.add_tooltip(trig_tip, "条件从「不满足」变为「满足」且已过冷却时间时触发一次，\n避免持续满足期间反复打扰")
 
         cols = ("enabled", "name", "cooldown", "sound", "summary")
-        self.reminder_tree = ttk.Treeview(self.reminder_rules_frame, columns=cols, show="headings", height=4, selectmode="browse")
+        self.reminder_tree = ttk.Treeview(body, columns=cols, show="headings", height=5, selectmode="browse")
         for col, text, w in (
             ("enabled", "启用", theme.px(42)),
             ("name", "规则名", theme.px(140)),
@@ -898,10 +1330,11 @@ class PresenceTab(ttk.Frame):
         self.reminder_tree.tag_configure("dim", foreground=FG_DIM)
         self.reminder_tree.bind("<<TreeviewSelect>>", self._on_select_reminder_rule)
 
-        self.reminder_form_holder = ttk.Frame(self.reminder_rules_frame)
+        self.reminder_form_holder = ttk.Frame(body)
         self.reminder_form_holder.pack(fill="both", expand=True, pady=(6, 0))
 
         self._reload_reminder_tree()
+        self._update_summary()
         if self.reminder_tree.get_children():
             self.reminder_tree.selection_set(self.reminder_tree.get_children()[0])
 
@@ -1020,13 +1453,19 @@ class PresenceTab(ttk.Frame):
             form, text="有雷达命中时附带提示", variable=append_var, command=lambda: flush_now(),
         ).grid(row=1, column=3, sticky="w", padx=(10, 0), pady=3)
 
+        ttk.Label(
+            form,
+            text="占位符：{idle_min} 未开口分钟  {players} 房间人数  {friends} 好友数  {rule} 规则名  {radar_matches} 雷达命中",
+            style="Dim.TLabel",
+        ).grid(row=2, column=1, columnspan=3, sticky="w", pady=(0, 4))
+
         cond_editor = ConditionListEditor(
             form, self.config, matcher=self.matcher, get_api=self.get_api,
             on_change=lambda immediate=False: flush_now() if immediate else queue(),
         )
-        cond_editor.grid(row=2, column=0, columnspan=4, sticky="nsew", pady=(4, 0))
+        cond_editor.grid(row=3, column=0, columnspan=4, sticky="nsew", pady=(2, 0))
         cond_editor.set_conditions(rule.get("conditions") or [])
-        form.rowconfigure(2, weight=1)
+        form.rowconfigure(3, weight=1)
         self._reminder_cond_editor = cond_editor
         rule_eval = self.engine.get_state().get("rule_eval") or {}
         if rid in rule_eval:
@@ -1055,6 +1494,7 @@ class PresenceTab(ttk.Frame):
             if self.reminder_tree.exists(rid):
                 tags = () if cur.get("enabled", True) else ("dim",)
                 self.reminder_tree.item(rid, values=self._reminder_tree_values(cur), tags=tags)
+            self._update_summary()
             self.engine.reload_settings()
 
         def queue(*_):
@@ -1068,87 +1508,31 @@ class PresenceTab(ttk.Frame):
         cool_var.trace_add("write", queue)
         text_var.trace_add("write", queue)
 
-    # ---- 切换记录子页 ----
-
-    def _build_history_tab(self):
-        bar = ttk.Frame(self.history_frame)
-        bar.pack(fill="x", pady=(0, 5))
-        _btn(bar, "清空记录", self._clear_history).pack(side="left")
-        self.history_count_lbl = ttk.Label(bar, text="最近最多保留 50 条", style="Dim.TLabel")
-        self.history_count_lbl.pack(side="right")
-
-        cols = ("time", "rule", "change", "reason")
-        self.history_tree = ttk.Treeview(self.history_frame, columns=cols, show="headings", selectmode="none")
-        for col, text, w in (
-            ("time", "时间", theme.px(80)),
-            ("rule", "规则", theme.px(130)),
-            ("change", "状态变更", theme.px(260)),
-            ("reason", "原因", theme.px(240)),
-        ):
-            self.history_tree.heading(col, text=text)
-            self.history_tree.column(col, width=w, anchor="w")
-        scroll = ttk.Scrollbar(self.history_frame, orient="vertical", command=self.history_tree.yview)
-        self.history_tree.configure(yscrollcommand=scroll.set)
-        self.history_tree.pack(side="left", fill="both", expand=True)
-        scroll.pack(side="right", fill="y")
-
-    def _clear_history(self):
-        self.engine.clear_history()
-        self._refresh_history(force=True)
-
-    def _refresh_history(self, force=False):
-        hist = self.engine.get_history()
-        head = (hist[0].get("time"), hist[0].get("reason")) if hist else None
-        if not force and len(hist) == self._last_history_len and head == self._last_history_head:
-            return
-        self._last_history_len = len(hist)
-        self._last_history_head = head
-
-        self.history_count_lbl.config(text="共 %d 条（最多保留 50 条）" % len(hist))
-        self.history_tree.delete(*self.history_tree.get_children())
-        for item in hist:
-            t_str = time.strftime("%H:%M:%S", time.localtime(item.get("time", time.time())))
-            fs = item.get("from_status") or "-"
-            ts = item.get("to_status") or "-"
-            td = item.get("to_desc") or ""
-            change = "%s → %s" % (fs, ts) + (("「%s」" % short_text(td, 16)) if td else "")
-            self.history_tree.insert("", "end", values=(
-                t_str,
-                item.get("rule") or "-",
-                change,
-                item.get("reason") or "",
-            ))
-
     # =====================================================================
-    # 导入导出 / 写回 / 定时刷新
+    # 导入导出 / 刷新 / 同步
     # =====================================================================
 
-    def _export_presence_rules(self):
+    def _export_reminder_rules(self):
         self.flush_pending()
         path = filedialog.asksaveasfilename(
-            parent=self, title="导出状态切换与提醒规则", defaultextension=".json",
-            initialfile="presence-rules-" + time.strftime("%Y%m%d") + ".json",
+            parent=self, title="导出提醒规则", defaultextension=".json",
+            initialfile="reminder-rules-" + time.strftime("%Y%m%d") + ".json",
             filetypes=[("JSON 规则文件", "*.json"), ("所有文件", "*.*")],
         )
         if not path:
             return
-        payload = presence_rules_payload(self._status_rules(), self._reminder_rules())
+        payload = reminder_rules_payload(self._reminder_rules())
         try:
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(payload, f, ensure_ascii=False, indent=2)
-            self._feedback_until = time.monotonic() + 4.0
-            self.live_api_warn_lbl.config(
-                text="已导出 %d 条状态规则、%d 条提醒规则" % (len(payload["status_rules"]), len(payload["reminder_rules"])),
-                foreground=OK,
-            )
+            self.sensor_strip.show_feedback("已导出 %d 条提醒规则" % len(payload["reminder_rules"]), OK)
         except OSError as exc:
-            self._feedback_until = time.monotonic() + 4.0
-            self.live_api_warn_lbl.config(text="导出失败: %s" % exc, foreground=ERR)
+            self.sensor_strip.show_feedback("导出失败: %s" % exc, ERR)
 
-    def _import_presence_rules(self):
+    def _import_reminder_rules(self):
         self.flush_pending()
         path = filedialog.askopenfilename(
-            parent=self, title="导入状态切换与提醒规则",
+            parent=self, title="导入提醒规则",
             filetypes=[("JSON 规则文件", "*.json"), ("所有文件", "*.*")],
         )
         if not path:
@@ -1157,33 +1541,13 @@ class PresenceTab(ttk.Frame):
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
         except (OSError, ValueError) as exc:
-            self._feedback_until = time.monotonic() + 4.0
-            self.live_api_warn_lbl.config(text="导入失败: %s" % exc, foreground=ERR)
+            self.sensor_strip.show_feedback("导入失败: %s" % exc, ERR)
             return
 
-        new_s, new_r, skipped_invalid = load_presence_rules_payload(data)
-        if not new_s and not new_r:
-            self._feedback_until = time.monotonic() + 4.0
-            self.live_api_warn_lbl.config(text="文件中没有可导入的状态/提醒规则", foreground=WARN)
+        _new_s, new_r, skipped_invalid = load_presence_rules_payload(data)
+        if not new_r:
+            self.sensor_strip.show_feedback("文件中没有可导入的提醒规则", WARN)
             return
-
-        cur_s = self._status_rules()
-        s_sigs = {status_rule_signature(r) for r in cur_s}
-        s_ids = {r["id"] for r in cur_s}
-        s_added, s_dup = 0, 0
-        for r in new_s:
-            if r.get("is_fallback"):
-                continue
-            sig = status_rule_signature(r)
-            if sig in s_sigs:
-                s_dup += 1
-                continue
-            if r["id"] in s_ids:
-                r["id"] = new_presence_rule_id("srule")
-            cur_s.insert(max(0, len(cur_s) - 1), r)
-            s_sigs.add(sig)
-            s_ids.add(r["id"])
-            s_added += 1
 
         cur_r = self._reminder_rules()
         r_sigs = {reminder_rule_signature(r) for r in cur_r}
@@ -1201,65 +1565,23 @@ class PresenceTab(ttk.Frame):
             r_ids.add(r["id"])
             r_added += 1
 
-        if s_added:
-            self._save_status_rules(cur_s)
         if r_added:
             self._save_reminder_rules(cur_r)
-
-        self._feedback_until = time.monotonic() + 4.0
-        self.live_api_warn_lbl.config(
-            text="导入状态 %d 条/提醒 %d 条（跳过重复 %d 条，无效 %d 条）"
-            % (s_added, r_added, s_dup + r_dup, skipped_invalid),
-            foreground=OK if (s_added or r_added) else WARN,
+        self.sensor_strip.show_feedback(
+            "导入提醒规则 %d 条（跳过重复 %d 条，无效 %d 条）" % (r_added, r_dup, skipped_invalid),
+            OK if r_added else WARN,
         )
 
-    def _queue_wb(self, key, fn):
-        self._pending_wb[key] = fn
-        if self._wb_after:
-            self.after_cancel(self._wb_after)
-        self._wb_after = self.after(WRITEBACK_DEBOUNCE_MS, self.flush_pending)
-
-    def flush_pending(self):
-        if self._wb_after:
-            self.after_cancel(self._wb_after)
-            self._wb_after = None
-        fns = list(self._pending_wb.values())
-        self._pending_wb.clear()
-        for fn in fns:
-            try:
-                fn()
-            except Exception:
-                pass
-
     def refresh_radar_rules(self):
-        if self._status_cond_editor is not None:
-            self._status_cond_editor.refresh_radar_choices()
         if self._reminder_cond_editor is not None:
             self._reminder_cond_editor.refresh_radar_choices()
 
     def reload_from_config(self):
-        """切换配置文件后彻底刷新状态规则、提醒规则列表与编辑表单。"""
-        if self._wb_after:
-            try:
-                self.after_cancel(self._wb_after)
-            except Exception:
-                pass
-            self._wb_after = None
-        self._pending_wb.clear()
+        """切换配置文件后彻底刷新提醒规则列表与编辑表单。"""
+        self._clear_pending_wb()
         if getattr(self.engine, "_demo_reminder_rules", None) is not None:
             self.engine._demo_reminder_rules = None
-        self._selected_status_id = None
         self._selected_reminder_id = None
-
-        self._reload_status_tree()
-        s_children = self.status_tree.get_children()
-        if s_children:
-            self.status_tree.selection_set(s_children[0])
-            self._on_select_status_rule()
-        else:
-            self._status_cond_editor = None
-            for w in self.status_form_holder.winfo_children():
-                w.destroy()
 
         self._reload_reminder_tree()
         r_children = self.reminder_tree.get_children()
@@ -1272,143 +1594,23 @@ class PresenceTab(ttk.Frame):
                 w.destroy()
 
         self.refresh_radar_rules()
+        self._update_summary()
         self.engine.reload_settings()
         self.refresh_live()
 
-    def _on_destroy(self, event=None):
-        if event is None or event.widget is self:
-            self._cancel_afters()
-
-    def _cancel_afters(self):
-        self._destroyed = True
-        for attr in ("_poll_after", "_wb_after"):
-            aid = getattr(self, attr, None)
-            if aid:
-                try:
-                    self.after_cancel(aid)
-                except Exception:
-                    pass
-                setattr(self, attr, None)
-
-    def _poll(self):
-        self._poll_after = None
-        if self._destroyed:
-            return
-        try:
-            if not self.winfo_exists():
-                return
-            self.refresh_live()
-        except Exception:
-            pass
-        try:
-            if not self._destroyed and self.winfo_exists():
-                self._poll_after = self.after(500, self._poll)
-        except tk.TclError:
-            pass
-
     def refresh_live(self):
         st = self.engine.get_state()
-        osc = st.get("osc") or {}
 
-        # 同步外部修改过的全局开关（比如演示脚本或悬浮窗菜单修改）
         self._loading_globals = True
         try:
-            if bool(self.auto_switch_var.get()) != bool(st["auto_switch_enabled"]):
-                self.auto_switch_var.set(bool(st["auto_switch_enabled"]))
             if bool(self.reminder_var.get()) != bool(st["reminder_enabled"]):
                 self.reminder_var.set(bool(st["reminder_enabled"]))
         finally:
             self._loading_globals = False
 
-        # 状态灯 + 目标状态 + 命中规则
-        self._draw_dot(st["dot_color"])
-        self.live_status_lbl.config(text=st["effective_status_label"] or "-")
-        rule_bits = ["命中「%s」" % (st["active_rule_name"] or "-")]
-        if st["hold_remaining"] > 0:
-            rule_bits.append("保持剩余 %ds" % round(st["hold_remaining"]))
-        if not st["auto_switch_enabled"]:
-            rule_bits.append("自动切换未开启，仅预览")
-        self.live_rule_lbl.config(text=" · ".join(rule_bits))
+        self._update_summary()
+        self.sensor_strip.refresh(st, include_pause=False, include_cookie=False)
 
-        # 暂停/恢复按钮：自动切换关闭时无意义，置灰
-        paused = st["manual_override_paused"] or st["timed_pause_remaining"] > 0
-        self.pause_btn.configure(
-            text="恢复自动切换" if paused else "暂停 30 分钟",
-            style="Accent.TButton" if paused else "Tool.TButton",
-            state="normal" if (paused or st["auto_switch_enabled"]) else "disabled",
-        )
-
-        # 连接状态小圆点
-        gray = "#5c6066"
-        vrc_on = st["vrc_running"]
-        self._set_pill("vrc", "VRChat", OK if vrc_on else gray)
-        if not vrc_on:
-            osc_str, osc_color = "等待游戏", gray
-        elif osc.get("osc_online"):
-            osc_str, osc_color = "在线(%s)" % _fmt_age(osc.get("last_message_age")), OK
-        else:
-            osc_str, osc_color = "未收到消息", WARN
-        self._set_pill("osc", "OSC", osc_color)
-        if osc.get("is_speaking"):
-            self._set_pill("voice", "正在说话", OK)
-        elif osc.get("voice_received"):
-            self._set_pill("voice", "已沉默 %s" % _fmt_duration(osc.get("idle_seconds", 0)), OK)
-        else:
-            self._set_pill("voice", "说话检测", WARN if vrc_on else gray)
-        cookie = st["cookie_valid"]
-        self._set_pill("cookie", "Cookie", OK if cookie is True else (gray if cookie is None else WARN))
-
-        mute_val = osc.get("mute_self")
-        afk_val = osc.get("afk")
-        mute_str = "未知" if mute_val is None else ("是" if mute_val else "否")
-        afk_str = "未知" if afk_val is None else ("是" if afk_val else "否")
-        idle_disp = _fmt_duration(osc.get("idle_seconds", 0)) if osc.get("voice_received") else "未收到 Voice"
-        api_str = "正常" if cookie is True else ("未知" if cookie is None else "未就绪")
-        ages = osc.get("param_ages") or {}
-        self._live_detail = "\n".join([
-            "VRChat: %s · OSC: %s · Cookie: %s" % ("运行中" if vrc_on else "未运行", osc_str, api_str),
-            "说话空闲: %s%s · Voice: %.2f" % (idle_disp, " [正在说话]" if osc.get("is_speaking") else "",
-                                           float(osc.get("voice", 0.0))),
-            "MuteSelf: %s · AFK: %s" % (mute_str, afk_str),
-            "参数最后收到：Voice %s · MuteSelf %s · AFK %s"
-            % (_fmt_age(ages.get("Voice")), _fmt_age(ages.get("MuteSelf")), _fmt_age(ages.get("AFK"))),
-        ])
-
-        # 警告只在有问题时出现：手动暂停 > 定时暂停 > OSC 失联 > 未收到 Voice > Cookie/API 错误
-        if st["manual_override_paused"]:
-            self.live_api_warn_lbl.config(text="⏸ 检测到手动改状态，已暂停自动切换", foreground=WARN)
-        elif st["timed_pause_remaining"] > 0:
-            self.live_api_warn_lbl.config(
-                text="⏸ 已暂停自动切换（剩余 %s）" % _fmt_duration(st["timed_pause_remaining"]),
-                foreground=WARN,
-            )
-        elif st["vrc_running"] and not osc.get("osc_online"):
-            self.live_api_warn_lbl.config(text="⚠ 收不到 VRChat 的 OSC（请在游戏动作菜单开启 OSC）", foreground=WARN)
-        elif st["vrc_running"] and not osc.get("voice_received"):
-            self.live_api_warn_lbl.config(text="⚠ 收不到 VRChat 的 Voice（检查 OSC）", foreground=WARN)
-        elif st["api_error"]:
-            self.live_api_warn_lbl.config(text="⚠ %s" % st["api_error"], foreground=ERR)
-        elif osc.get("start_error"):
-            self.live_api_warn_lbl.config(text="⚠ OSC服务异常: %s" % osc["start_error"], foreground=ERR)
-        elif time.monotonic() >= self._feedback_until:
-            self.live_api_warn_lbl.config(text="")
-
-        # 刷新状态规则树中的「▶ 当前」标记
-        active_id = st["active_rule_id"]
-        if active_id != self._last_active_rule_id:
-            self._last_active_rule_id = active_id
-            for r in self._status_rules():
-                rid = r["id"]
-                if self.status_tree.exists(rid):
-                    tags = ("active_rule",) if rid == active_id else (() if r.get("enabled", True) else ("dim",))
-                    self.status_tree.item(rid, values=self._status_tree_values(r, active_id), tags=tags)
-
-        # 原地更新条件行的绿 ✓ / 红 ✕ 实时值
         rule_eval = st.get("rule_eval") or {}
-        if self._status_cond_editor is not None and self._status_form_rule_id in rule_eval:
-            self._status_cond_editor.update_live_eval(rule_eval[self._status_form_rule_id].get("conds"))
         if self._reminder_cond_editor is not None and self._reminder_form_rule_id in rule_eval:
             self._reminder_cond_editor.update_live_eval(rule_eval[self._reminder_form_rule_id].get("conds"))
-
-        # 刷新切换记录
-        self._refresh_history()

@@ -294,8 +294,12 @@ class Overlay:
         )
         self.presence_label.pack(side="left", fill="x", expand=True)
 
+        def on_bar_click(_e):
+            is_alert = bool(self._reminder_text and time.monotonic() < self._reminder_until)
+            self._open_main_tab("reminder" if is_alert else "presence")
+
         for w in (self.presence_bar, self._presence_row, self.presence_dot, self.presence_label):
-            w.bind("<Button-1>", lambda e: self._open_main_tab("presence"))
+            w.bind("<Button-1>", on_bar_click)
             w.bind("<Button-3>", self._popup_menu)
 
     def _matches_signature(self, matches):

@@ -26,7 +26,7 @@ def build_api(cfg):
     return VRChatAPI(
         cfg.auth_cookie,
         cfg.two_factor_cookie,
-        requests_per_second=cfg.get("api", "requests_per_second", default=2.0) or 2.0,
+        requests_per_second=cfg.get("api", "requests_per_second", default=8.0) or 8.0,
     )
 
 

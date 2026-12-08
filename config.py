@@ -194,7 +194,7 @@ def _build_default_config(lang=None):
             "twoFactorAuth": "",
         },
         "api": {
-            "requests_per_second": 2.0,
+            "requests_per_second": 8.0,
             "profile_cache_hours": 4,
         },
         "llm": {

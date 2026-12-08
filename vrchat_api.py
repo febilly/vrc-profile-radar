@@ -8,7 +8,7 @@
   GET /users?search=        按名字搜索玩家（返回精简对象：id、名字、tags、头像等）
   GET /auth/user/friends    好友列表（offset 分页）
   GET /users/{id}/mutuals   与某玩家的共同好友/群组计数（隐藏的共同好友也计入 friendCount）
-VRChat 要求自定义 User-Agent（带联系方式），并明确要求控制请求频率，这里默认 2 req/s，
+VRChat 要求自定义 User-Agent（带联系方式），并明确要求控制请求频率，这里默认 8 req/s，
 收到 429 时按 Retry-After 退避并自动降低速率。
 """
 import os
@@ -105,7 +105,7 @@ class VRChatAPIError(Exception):
 
 
 class VRChatAPI:
-    def __init__(self, auth_cookie="", two_factor_cookie="", requests_per_second=2.0,
+    def __init__(self, auth_cookie="", two_factor_cookie="", requests_per_second=8.0,
                  user_agent=None, timeout=20, burst=2.0):
         self.auth_cookie = (auth_cookie or "").strip()
         self.two_factor_cookie = (two_factor_cookie or "").strip()
@@ -182,7 +182,7 @@ class VRChatAPI:
     def _throttle(self):
         """标准令牌桶限流算法：
         1. 允许适度突发请求（默认 burst=2.0），空闲后查完资料紧接着查共同好友时可零等待立即发送。
-        2. 突发耗尽后平滑受控于 requests_per_second（默认 2 req/s）。
+        2. 突发耗尽后平滑受控于 requests_per_second（默认 8 req/s）。
         3. 若触发 429，设置全局 _blocked_until 冷却锁定，避免多线程在此期间再次向 API 施压。
         """
         self.wait_for_slot()

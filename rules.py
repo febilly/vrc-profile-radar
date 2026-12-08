@@ -1,15 +1,22 @@
-"""规则定义与本地匹配（关键词 / 正则 / 排除 / 共同好友）。LLM 规则的匹配在 llm_matcher.py。"""
+"""规则定义与本地匹配（关键词 / 正则 / 语言 / 排除 / 共同好友）。LLM 规则的匹配在 llm_matcher.py。"""
 import hashlib
 import json
 import operator
 import re
 from dataclasses import dataclass, field
 
+from languages import (
+    extract_profile_languages,
+    language_display_name,
+    normalize_language_code,
+)
+
 KEYWORD = "keyword"
 REGEX = "regex"
 LLM = "llm"
 EXCLUDE = "exclude"
 MUTUAL = "mutual_friends"
+LANGUAGE = "language"
 
 ALL_FIELDS = ("bio", "bioLinks", "displayName", "pronouns", "statusDescription", "tags")
 
@@ -24,12 +31,12 @@ OPERATORS = {
 
 OPERATOR_DISPLAY = {">=": "≥", ">": ">", "=": "=", "<=": "≤", "<": "<"}
 
-# 悬浮窗标签显示内容（关键词 / 正则 / AI 规则可选）
+# 悬浮窗标签显示内容（关键词 / 正则 / AI / 语言规则可选）
 DISPLAY_NAME = "name"            # 规则名称（默认）
-DISPLAY_HITS = "hits"            # 匹配到的词（AI 规则为判断理由）
+DISPLAY_HITS = "hits"            # 匹配到的词（AI 规则为判断理由，语言规则为命中的语言）
 DISPLAY_NAME_HITS = "name_hits"  # 名称：匹配到的词
 DISPLAY_MODES = (DISPLAY_NAME, DISPLAY_HITS, DISPLAY_NAME_HITS)
-DISPLAY_TYPES = (KEYWORD, REGEX, LLM)
+DISPLAY_TYPES = (KEYWORD, REGEX, LLM, LANGUAGE)
 LABEL_MAX_HITS = 3               # 标签上最多列出几个命中词，其余折叠为「+N」
 LABEL_MAX_CHARS = 16             # 自定义标签最大字数（悬浮窗按此截断）
 
@@ -79,6 +86,8 @@ class Rule:
     operator: str = ">="
     count: int = 5
     limit_users: bool = False                  # 是否仅从指定名单(users)中筛选共同好友
+    # language 类型：按个人资料里的语言代码筛选（如 ["jpn", "cmn"]），复用 mode ("any" / "all")
+    languages: list = field(default_factory=list)
     display: str = DISPLAY_NAME                # 悬浮窗标签显示内容，见 DISPLAY_MODES
     extra: dict = field(default_factory=dict)  # 插件规则等自定义配置
 
@@ -102,10 +111,18 @@ class Rule:
         if op not in OPERATORS:
             op = ">="
 
+        langs = []
+        seen_langs = set()
+        for raw_lang in (data.get("languages") or []):
+            code = normalize_language_code(raw_lang)
+            if code and code not in seen_langs:
+                seen_langs.add(code)
+                langs.append(code)
+
         known_keys = {
             "id", "name", "type", "keywords", "mode", "pattern", "fields",
             "prompt", "color", "enabled", "exclude_self", "exclude_friends",
-            "users", "operator", "count", "limit_users", "display",
+            "users", "operator", "count", "limit_users", "languages", "display",
         }
         extra = {k: v for k, v in data.items() if k not in known_keys}
 
@@ -126,6 +143,7 @@ class Rule:
             operator=op,
             count=count,
             limit_users=bool(data.get("limit_users", False)),
+            languages=langs,
             display=(str(data.get("display")) if data.get("display") in DISPLAY_MODES
                      else DISPLAY_NAME),
             extra=extra,
@@ -146,7 +164,8 @@ class Rule:
             "enabled": self.enabled,
             "exclude_self": self.exclude_self, "exclude_friends": self.exclude_friends,
             "users": self.users, "operator": self.operator, "count": self.count,
-            "limit_users": self.limit_users, "display": self.display,
+            "limit_users": self.limit_users, "languages": self.languages,
+            "display": self.display,
         }
         if self.extra:
             d.update(self.extra)
@@ -164,6 +183,8 @@ def rule_hash(rule):
         payload = {"type": MUTUAL, "operator": rule.operator, "count": rule.count,
                    "limit_users": rule.limit_users,
                    "users": sorted(u.get("user_id", "") for u in rule.users)}
+    elif rule.type == LANGUAGE:
+        payload = {"type": LANGUAGE, "languages": sorted(rule.languages), "mode": rule.mode}
     else:
         payload = {"type": REGEX, "pattern": rule.pattern, "fields": sorted(rule.fields)}
     return hashlib.sha256(
@@ -236,12 +257,37 @@ def match_regex(rule, profile):
     return [full for full, _ in _regex_matches(rule, profile)]
 
 
+def match_language(rule, profile):
+    """按个人资料中的语言列表筛选，返回命中的语言展示名列表；不符合则空列表。"""
+    targets = []
+    seen = set()
+    for raw in (getattr(rule, "languages", None) or []):
+        code = normalize_language_code(raw)
+        if code and code not in seen:
+            seen.add(code)
+            targets.append(code)
+    if not targets:
+        return []
+    user_langs = set(extract_profile_languages(profile))
+    if not user_langs:
+        return []
+    matched = [code for code in targets if code in user_langs]
+    if rule.mode == "all":
+        if len(matched) != len(targets):
+            return []
+    elif not matched:
+        return []
+    return [language_display_name(code) for code in matched]
+
+
 def display_hits(rule, profile):
-    """悬浮窗标签用的命中词：关键词规则为命中的关键词，正则规则为匹配文本（有捕获组取第 1 组）。"""
+    """悬浮窗标签用的命中词：关键词为命中的词，正则为匹配文本（有捕获组取第 1 组），语言为命中的语言名。"""
     if rule.type == KEYWORD:
         return match_keyword(rule, profile)
     if rule.type == REGEX:
         return [shown for _, shown in _regex_matches(rule, profile) if shown]
+    if rule.type == LANGUAGE:
+        return match_language(rule, profile)
     return []
 
 
@@ -300,6 +346,8 @@ def match_local(rule, profile):
         return match_keyword(rule, profile)
     if rule.type == REGEX:
         return match_regex(rule, profile)
+    if rule.type == LANGUAGE:
+        return match_language(rule, profile)
     return []
 
 
@@ -314,6 +362,7 @@ def rule_signature(rule):
         "users": sorted(u.get("user_id", "") for u in rule.users),
         "operator": rule.operator, "count": rule.count,
         "limit_users": getattr(rule, "limit_users", False),
+        "languages": sorted(getattr(rule, "languages", None) or []),
         "display": getattr(rule, "display", DISPLAY_NAME),
     }, ensure_ascii=False, sort_keys=True)
 
@@ -327,7 +376,7 @@ def rules_payload(rules_dicts):
 def load_rules_payload(data):
     """解析导入文件内容（接受导出载荷或裸数组）。
 
-    返回 (Rule 列表, 无效/不完整条数)。缺必需内容（关键词/正则/判断要求为空、
+    返回 (Rule 列表, 无效/不完整条数)。缺必需内容（关键词/正则/判断要求/语言为空、
     排除规则一个条件都没选）的算无效。
     """
     entries = data.get("rules") if isinstance(data, dict) else data
@@ -339,12 +388,13 @@ def load_rules_payload(data):
             skipped += 1
             continue
         rule = Rule.from_dict(entry)
-        if rule.type not in (KEYWORD, REGEX, LLM, EXCLUDE, MUTUAL) or not rule.name:
+        if rule.type not in (KEYWORD, REGEX, LLM, EXCLUDE, MUTUAL, LANGUAGE) or not rule.name:
             skipped += 1
             continue
         if ((rule.type == KEYWORD and not rule.keywords)
                 or (rule.type == REGEX and not rule.pattern)
                 or (rule.type == LLM and not rule.prompt)
+                or (rule.type == LANGUAGE and not rule.languages)
                 or (rule.type == EXCLUDE and not rule.exclude_self
                     and not rule.exclude_friends and not rule.users)):
             skipped += 1

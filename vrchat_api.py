@@ -1,6 +1,7 @@
 """VRChat API 客户端：用 auth / twoFactorAuth cookie 直接调用，带限流与重试。
 
 接口基址 https://api.vrchat.cloud/api/1
+  GET /config               公开配置（含 constants.LANGUAGE.SPOKEN_LANGUAGE_OPTIONS 语言列表，无需 Cookie）
   GET /auth/user            验证 cookie，返回自己的用户对象（含 id、status、statusDescription 等）
   PUT /users/{userId}       修改当前用户的 status 与 statusDescription
   GET /profile/{userId}     返回完整资料（bio、bioLinks、头像缩略图等；/users/{id} 已只给精简对象）
@@ -135,6 +136,8 @@ class VRChatAPI:
         return bool(self.auth_cookie)
 
     def _cookie_header(self):
+        if not self.auth_cookie:
+            return ""
         pairs = ["auth=" + self.auth_cookie]
         if self.two_factor_cookie:
             pairs.append("twoFactorAuth=" + self.two_factor_cookie)
@@ -195,7 +198,10 @@ class VRChatAPI:
                 self._throttle()
             t0 = time.perf_counter()
             try:
-                headers = {**self._headers, "Cookie": self._cookie_header()}
+                headers = dict(self._headers)
+                cookie_hdr = self._cookie_header()
+                if cookie_hdr:
+                    headers["Cookie"] = cookie_hdr
                 on_dispatch = getattr(self._local, "on_dispatch", None)
                 if on_dispatch is not None:
                     self._local.on_dispatch = None
@@ -282,6 +288,15 @@ class VRChatAPI:
             time.sleep(retry_delay)
 
         raise last_error or VRChatAPIError("请求失败")
+
+    def get_config(self):
+        """获取 VRChat 公开客户端配置（无需 Cookie，含 constants.LANGUAGE.SPOKEN_LANGUAGE_OPTIONS）。"""
+        return self._request("/config")
+
+    def get_spoken_languages(self):
+        """从公开接口 /config 获取所有个人资料可选语言字典 {code: display_name}。"""
+        from languages import extract_spoken_languages_from_config
+        return extract_spoken_languages_from_config(self.get_config())
 
     def get_me(self):
         """验证 cookie；成功返回自己的用户资料 dict（含 id、status、statusDescription）。"""

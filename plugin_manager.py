@@ -18,7 +18,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import rules as rules_mod
 from rules import (
-    Rule, KEYWORD, REGEX, LLM, EXCLUDE, MUTUAL,
+    Rule, KEYWORD, REGEX, LLM, EXCLUDE, MUTUAL, LANGUAGE,
     compare_count, format_rule_display_name, fields_text
 )
 
@@ -37,6 +37,7 @@ class PluginUserInfo:
     status_description: str = ""
     pronouns: str = ""
     tags: list = field(default_factory=list)
+    languages: list = field(default_factory=list)
     avatar: str = ""
     date_joined: str = ""
     raw_profile: dict = field(default_factory=dict)
@@ -61,6 +62,7 @@ class PluginUserInfo:
             status_description=status_desc,
             pronouns=profile.get("pronouns") or "",
             tags=profile.get("tags") or [],
+            languages=profile.get("languages") or [],
             avatar=profile.get("avatar") or "",
             date_joined=profile.get("date_joined") or "",
             raw_profile=profile,
@@ -254,6 +256,37 @@ class BuiltinExcludePlugin(BasePlugin):
     description = "内置插件：排除自身、登录账号好友及指定名单用户。"
     is_builtin = True
     source = "builtin"
+
+
+class BuiltinLanguagePlugin(BasePlugin):
+    id = "builtin_language"
+    name = "语言筛选引擎"
+    version = "1.0.0"
+    author = "System"
+    description = "内置插件：按个人资料设置的语言筛选玩家（任意命中 / 全部命中，语言列表来自 VRChat API）。"
+    is_builtin = True
+    source = "builtin"
+
+    def match(self, context, user_info: PluginUserInfo):
+        if not context or not context.matcher:
+            return None
+        rules = context.matcher._enabled_rules(LANGUAGE)
+        results = []
+        profile = user_info.raw_profile
+        for rule in rules:
+            hits = rules_mod.match_language(rule, profile)
+            if hits:
+                results.append({
+                    "id": rule.id,
+                    "rule_id": rule.id,
+                    "plugin_id": self.id,
+                    "tag_text": rule.name,
+                    "tag_color": rule.color,
+                    "reason": "、".join(hits[:5]),
+                    "type": LANGUAGE,
+                    "action": {"type": "detail"},
+                })
+        return results if results else None
 
 
 # =====================================================================
@@ -456,6 +489,7 @@ class PluginManager:
             builtins = [
                 BuiltinKeywordPlugin(self),
                 BuiltinRegexPlugin(self),
+                BuiltinLanguagePlugin(self),
                 BuiltinMutualFriendsPlugin(self),
                 BuiltinLLMPlugin(self),
                 BuiltinExcludePlugin(self),

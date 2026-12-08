@@ -15,6 +15,7 @@ import tkinter as tk
 import webbrowser
 
 import theme
+from languages import extract_profile_languages, language_display_name
 from rules import LABEL_MAX_CHARS
 from theme import BG, BG_CARD, BG_HOVER, BORDER, FG, FG_DIM, OK, WARN, ERR
 
@@ -1013,6 +1014,15 @@ class Overlay:
         )
         win._encounter_label = tk.Label(enc_row, text=enc_text, bg=BG, fg=FG_DIM, font=TINY_FONT)
         win._encounter_label.pack(side="left")
+
+        # 个人资料语言
+        profile_langs = extract_profile_languages(match.get("profile") or {})
+        if profile_langs:
+            lang_names = [language_display_name(c) for c in profile_langs]
+            lang_row = tk.Frame(info_box, bg=BG)
+            lang_row.pack(anchor="w", fill="x", pady=(3, 0))
+            tk.Label(lang_row, text="语言：" + " · ".join(lang_names), bg=BG, fg=FG_DIM,
+                     font=TINY_FONT).pack(side="left")
 
         # 命中规则
         for rule in match.get("rules", []):

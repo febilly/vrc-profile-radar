@@ -13,7 +13,16 @@ from tkinter import ttk, filedialog, messagebox
 
 import theme
 from theme import BG, BG_INPUT, BORDER, FG, FG_DIM, OK, ERR, WARN
-from rules import (ALL_FIELDS, KEYWORD, REGEX, LLM, EXCLUDE, MUTUAL, Rule,
+from languages import (
+    fetch_spoken_languages,
+    get_spoken_languages,
+    is_synced_from_api,
+    language_display_name,
+    language_picker_label,
+    language_search_text,
+    normalize_language_code,
+)
+from rules import (ALL_FIELDS, KEYWORD, REGEX, LLM, EXCLUDE, MUTUAL, LANGUAGE, Rule,
                    OPERATOR_DISPLAY, load_rules_payload, rule_signature, rules_payload,
                    DISPLAY_NAME, DISPLAY_HITS, DISPLAY_NAME_HITS, DISPLAY_MODES, DISPLAY_TYPES,
                    chip_label, display_hits)
@@ -21,7 +30,7 @@ from overlay import (short_text, chip_text, chip_lines_setting,
                      CHIPS_PER_LINE, MAX_CHIP_LINES)
 
 TYPE_LABEL = {KEYWORD: "关键词", REGEX: "正则", LLM: "AI判断",
-              EXCLUDE: "排除", MUTUAL: "共同好友"}
+              EXCLUDE: "排除", MUTUAL: "共同好友", LANGUAGE: "语言"}
 FIELD_LABELS = {"bio": "简介", "bioLinks": "链接", "displayName": "昵称",
                 "pronouns": "代词", "statusDescription": "状态描述", "tags": "标签"}
 
@@ -33,15 +42,18 @@ DISPLAY_OPTIONS = {
             ("名称 + 文字", DISPLAY_NAME_HITS)),
     LLM: (("规则名称", DISPLAY_NAME), ("AI 判断理由", DISPLAY_HITS),
           ("名称 + 理由", DISPLAY_NAME_HITS)),
+    LANGUAGE: (("规则名称", DISPLAY_NAME), ("命中的语言", DISPLAY_HITS),
+               ("名称 + 语言", DISPLAY_NAME_HITS)),
 }
 SEG_ON_BG = "#34435c"   # 分段按钮选中底色（与列表选中色一致）
-DISPLAY_PLACEHOLDER = {KEYWORD: "关键词", REGEX: "匹配文字", LLM: "简介提到喜欢猫"}
+DISPLAY_PLACEHOLDER = {KEYWORD: "关键词", REGEX: "匹配文字", LLM: "简介提到喜欢猫", LANGUAGE: "日本語"}
 DISPLAY_HINTS = {
     DISPLAY_NAME: "标签只显示规则名称；悬停标签可看到命中内容。",
     DISPLAY_HITS: {
         KEYWORD: "标签直接显示这位玩家命中了哪些关键词（最多列 3 个，其余显示为 +N）；悬停可看到规则名称。",
         REGEX: "标签直接显示正则匹配到的文字；正则含捕获组时只显示第 1 组。悬停可看到规则名称。",
         LLM: "标签直接显示 AI 给出的判断理由（约 20 字以内）；悬停可看到规则名称。",
+        LANGUAGE: "标签直接显示这位玩家命中的语言（最多列 3 个，其余显示为 +N）；悬停可看到规则名称。",
     },
     DISPLAY_NAME_HITS: "标签显示「规则名称：命中内容」，信息最全但标签更长。",
 }
@@ -119,6 +131,12 @@ def rule_summary(rule):
             u_len = len(rule.get("users") or [])
             return "指定共同好友%s%s人（名单%d人）" % (op_str, cnt, u_len)
         return "共同好友%s%s人" % (op_str, cnt)
+    if t == LANGUAGE:
+        langs = [language_display_name(c) for c in (rule.get("languages") or []) if c]
+        if not langs:
+            return "未选语言"
+        prefix = "全部：" if rule.get("mode") == "all" else ""
+        return short_text(prefix + "、".join(langs), 14)
     for k in ("server_domain", "admin_url_template", "pattern", "description"):
         v = rule.get(k)
         if v:
@@ -356,6 +374,7 @@ class RuleEditor(ttk.Frame):
         bar.pack(fill="x", pady=(0, 6))
         btn(bar, "＋关键词", lambda: self._add(KEYWORD)).pack(side="left")
         btn(bar, "＋正则", lambda: self._add(REGEX)).pack(side="left", padx=(4, 0))
+        btn(bar, "＋语言", lambda: self._add(LANGUAGE)).pack(side="left", padx=(4, 0))
         btn(bar, "＋AI", lambda: self._add(LLM)).pack(side="left", padx=(4, 0))
         btn(bar, "＋排除", lambda: self._add(EXCLUDE)).pack(side="left", padx=(4, 0))
         btn(bar, "＋共同好友", lambda: self._add(MUTUAL)).pack(side="left", padx=(4, 0))
@@ -522,6 +541,7 @@ class RuleEditor(ttk.Frame):
         defaults = {
             KEYWORD: {"name": "新关键词规则", "keywords": [], "mode": "any", "fields": ["bio"]},
             REGEX: {"name": "新正则规则", "pattern": "", "fields": ["bio", "bioLinks"]},
+            LANGUAGE: {"name": "新语言规则", "languages": [], "mode": "any"},
             LLM: {"name": "新AI规则", "prompt": ""},
             EXCLUDE: {"name": "排除规则", "exclude_self": True, "exclude_friends": False,
                       "users": []},
@@ -632,6 +652,7 @@ class RuleEditor(ttk.Frame):
 
         field_vars = {}
         keywords = []
+        selected_langs = []
         mode_var = None
         pattern_var = None
         prompt_text = None
@@ -910,6 +931,183 @@ class RuleEditor(ttk.Frame):
 
             update_limit_ui()
             row += 1
+        elif rule.get("type") == LANGUAGE:
+            seen_init = set()
+            for raw_code in (rule.get("languages") or []):
+                c = normalize_language_code(raw_code)
+                if c and c not in seen_init:
+                    seen_init.add(c)
+                    selected_langs.append(c)
+
+            ttk.Label(form, text="语言列表").grid(row=row, column=0, sticky="ne", padx=(0, 6), pady=4)
+            lang_box = ttk.Frame(form)
+            lang_box.grid(row=row, column=1, columnspan=3, sticky="nsew", pady=4)
+            lang_box.columnconfigure(0, weight=2)
+            lang_box.columnconfigure(2, weight=3)
+            lang_box.rowconfigure(1, weight=1)
+
+            # 左列：已选语言
+            sel_head = ttk.Frame(lang_box)
+            sel_head.grid(row=0, column=0, sticky="we", pady=(0, 4))
+            sel_title = ttk.Label(sel_head, text="已选语言（%d）" % len(selected_langs), style="Dim.TLabel")
+            sel_title.pack(side="left")
+
+            sel_wrap = ttk.Frame(lang_box)
+            sel_wrap.grid(row=1, column=0, sticky="nsew")
+            sel_listbox = tk.Listbox(sel_wrap, height=6, bg=BG_INPUT, fg=FG, relief="flat",
+                                     highlightthickness=1, highlightbackground=BORDER,
+                                     selectbackground="#34435c", selectforeground=FG,
+                                     font=(theme.FONT, 9), exportselection=False, activestyle="none",
+                                     selectmode="extended")
+            sel_listbox.pack(side="left", fill="both", expand=True)
+            sel_scroll = ttk.Scrollbar(sel_wrap, orient="vertical", command=sel_listbox.yview)
+            sel_scroll.pack(side="left", fill="y")
+            sel_listbox.config(yscrollcommand=sel_scroll.set)
+
+            # 中间操作按钮
+            mid_btns = ttk.Frame(lang_box)
+            mid_btns.grid(row=1, column=1, padx=6)
+
+            # 右列：搜索 + 可选语言 + 刷新 API 列表
+            avail_head = ttk.Frame(lang_box)
+            avail_head.grid(row=0, column=2, sticky="we", pady=(0, 4))
+            search_var = tk.StringVar()
+            search_entry = ttk.Entry(avail_head, textvariable=search_var, width=18)
+            search_entry.pack(side="left", fill="x", expand=True)
+            theme.add_tooltip(search_entry, "输入中文名、语言原名或 3 字母代码筛选（如：日语 / 日本語 / jpn / 粤语 / zxx）")
+
+            avail_wrap = ttk.Frame(lang_box)
+            avail_wrap.grid(row=1, column=2, sticky="nsew")
+            avail_listbox = tk.Listbox(avail_wrap, height=6, bg=BG_INPUT, fg=FG, relief="flat",
+                                       highlightthickness=1, highlightbackground=BORDER,
+                                       selectbackground="#34435c", selectforeground=FG,
+                                       font=(theme.FONT, 9), exportselection=False, activestyle="none",
+                                       selectmode="extended")
+            avail_listbox.pack(side="left", fill="both", expand=True)
+            avail_scroll = ttk.Scrollbar(avail_wrap, orient="vertical", command=avail_listbox.yview)
+            avail_scroll.pack(side="left", fill="y")
+            avail_listbox.config(yscrollcommand=avail_scroll.set)
+
+            sync_status = ttk.Label(lang_box, text="", style="Dim.TLabel")
+            sync_status.grid(row=2, column=0, columnspan=3, sticky="w", pady=(3, 0))
+
+            avail_codes = []
+
+            def render_lang_lists(*_):
+                catalog = get_spoken_languages()
+                sel_title.config(text="已选语言（%d）" % len(selected_langs))
+                sel_listbox.delete(0, "end")
+                for c in selected_langs:
+                    sel_listbox.insert("end", language_picker_label(c, catalog=catalog))
+
+                q = search_var.get().strip().casefold()
+                chosen_set = set(selected_langs)
+                avail_codes.clear()
+                avail_listbox.delete(0, "end")
+                for c in sorted(catalog.keys(), key=lambda x: (catalog[x].casefold(), x)):
+                    if c in chosen_set:
+                        continue
+                    if q and q not in language_search_text(c, catalog=catalog):
+                        continue
+                    avail_codes.append(c)
+                    avail_listbox.insert("end", language_picker_label(c, catalog=catalog))
+
+            def add_selected_langs(_=None):
+                idxs = list(avail_listbox.curselection())
+                if not idxs:
+                    return
+                changed = False
+                for i in idxs:
+                    if 0 <= i < len(avail_codes):
+                        c = avail_codes[i]
+                        if c not in selected_langs:
+                            selected_langs.append(c)
+                            changed = True
+                if changed:
+                    render_lang_lists()
+                    flush_now()
+
+            def remove_selected_langs(_=None):
+                idxs = list(sel_listbox.curselection())
+                if not idxs:
+                    return
+                for i in reversed(idxs):
+                    if 0 <= i < len(selected_langs):
+                        del selected_langs[i]
+                render_lang_lists()
+                flush_now()
+
+            refresh_btn = None
+
+            def refresh_langs_from_api(quiet=False):
+                if refresh_btn is not None:
+                    refresh_btn.config(state="disabled")
+                if not quiet:
+                    sync_status.config(text="正在从 VRChat API (/config) 获取最新语言列表…", foreground=FG_DIM)
+
+                api_obj = self.get_api()
+
+                def worker():
+                    opts, ok, err_msg = fetch_spoken_languages(api=api_obj)
+
+                    def done():
+                        if not form.winfo_exists():
+                            return
+                        if refresh_btn is not None:
+                            refresh_btn.config(state="normal")
+                        render_lang_lists()
+                        if ok:
+                            sync_status.config(
+                                text="已从 VRChat API (/config) 同步 %d 种可选语言" % len(opts),
+                                foreground=OK if not quiet else FG_DIM,
+                            )
+                        elif not quiet:
+                            sync_status.config(
+                                text="API 获取失败（%s），继续使用内置 %d 种语言" % (err_msg or "网络错误", len(opts)),
+                                foreground=WARN,
+                            )
+
+                    try:
+                        form.after(0, done)
+                    except tk.TclError:
+                        pass
+
+                threading.Thread(target=worker, daemon=True, name="FetchLanguages").start()
+
+            refresh_btn = btn(avail_head, "刷新列表", lambda: refresh_langs_from_api(quiet=False))
+            refresh_btn.pack(side="left", padx=(6, 0))
+            theme.add_tooltip(refresh_btn, "从 VRChat 公开接口 GET /api/1/config 同步最新支持的语言列表（无需 Cookie）")
+
+            btn(mid_btns, "← 添加", add_selected_langs).pack(fill="x", pady=(0, 4))
+            btn(mid_btns, "移除 →", remove_selected_langs).pack(fill="x")
+
+            avail_listbox.bind("<Double-Button-1>", add_selected_langs)
+            sel_listbox.bind("<Double-Button-1>", remove_selected_langs)
+            theme.add_tooltip(avail_listbox, "双击或点「← 添加」将语言加入筛选条件")
+            theme.add_tooltip(sel_listbox, "双击或点「移除 →」移除已选语言")
+            search_var.trace_add("write", render_lang_lists)
+
+            catalog_now = get_spoken_languages()
+            if is_synced_from_api():
+                sync_status.config(text="已从 VRChat API (/config) 同步 %d 种可选语言" % len(catalog_now))
+            else:
+                sync_status.config(text="当前内置 %d 种可选语言（可点「刷新列表」从 VRChat API 同步）" % len(catalog_now))
+            render_lang_lists()
+
+            # 首次打开语言规则且已有 API 对象时静默同步一次（离线/测试 api=None 不发网络请求）
+            if not is_synced_from_api() and self.get_api() is not None:
+                refresh_langs_from_api(quiet=True)
+
+            row += 1
+            ttk.Label(form, text="匹配方式").grid(row=row, column=0, sticky="e", padx=(0, 6), pady=4)
+            mode_var = tk.StringVar(value=rule.get("mode", "any"))
+            mode_box = ttk.Frame(form)
+            mode_box.grid(row=row, column=1, columnspan=3, sticky="w", pady=4)
+            ttk.Radiobutton(mode_box, text="命中任一（资料含所选任一语言）", variable=mode_var, value="any",
+                            command=lambda: flush_now()).pack(side="left")
+            ttk.Radiobutton(mode_box, text="全部命中（资料同时含全部所选语言）", variable=mode_var, value="all",
+                            command=lambda: flush_now()).pack(side="left", padx=(10, 0))
+            row += 1
 
         if rule.get("type") in (KEYWORD, REGEX):
             ttk.Label(form, text="匹配范围").grid(row=row, column=0, sticky="e", padx=(0, 6), pady=4)
@@ -925,7 +1123,7 @@ class RuleEditor(ttk.Frame):
         plugin_field_vars = {}
         pm = getattr(self.matcher, "plugin_manager", None) if self.matcher else None
         rt_def = pm.get_rule_type(rule.get("type")) if pm else None
-        if rule.get("type") not in (KEYWORD, REGEX, LLM, EXCLUDE, MUTUAL) or rt_def:
+        if rule.get("type") not in (KEYWORD, REGEX, LLM, EXCLUDE, MUTUAL, LANGUAGE) or rt_def:
             desc = (rt_def.get("description") if rt_def else "") or rule.get("description", "")
             if desc:
                 ttk.Label(form, text="插件说明").grid(row=row, column=0, sticky="ne", padx=(0, 6), pady=4)
@@ -990,9 +1188,11 @@ class RuleEditor(ttk.Frame):
             row += 1
 
             def sample_hits():
-                """预览用的命中内容：尽量用真实数据（关键词 / 正则测试文本），否则用占位词。"""
+                """预览用的命中内容：尽量用真实数据（关键词 / 正则测试文本 / 语言），否则用占位词。"""
                 if rtype == KEYWORD and keywords:
                     return list(keywords), "（以当前关键词为例）"
+                if rtype == LANGUAGE and selected_langs:
+                    return [language_display_name(c) for c in selected_langs], "（以当前所选语言为例）"
                 if rtype == REGEX and pattern_var is not None and test_var.get():
                     probe = Rule.from_dict({"type": REGEX, "pattern": pattern_var.get(),
                                             "fields": ["bio"]})
@@ -1003,6 +1203,8 @@ class RuleEditor(ttk.Frame):
                     return [DISPLAY_PLACEHOLDER[rtype]], "（示意；在「测试文本」里输入一段简介可预览真实效果）"
                 if rtype == KEYWORD:
                     return [DISPLAY_PLACEHOLDER[rtype]], "（示意；添加关键词后按实际关键词预览）"
+                if rtype == LANGUAGE:
+                    return [DISPLAY_PLACEHOLDER[rtype]], "（示意；添加语言后按实际语言预览）"
                 return [DISPLAY_PLACEHOLDER[rtype]], "（示意，实际为 AI 给出的理由）"
 
             def update_preview():
@@ -1024,8 +1226,8 @@ class RuleEditor(ttk.Frame):
                 test_var.trace_add("write", lambda *_: update_preview())
 
         err_label.grid(row=row, column=0, columnspan=3, sticky="w", pady=(8, 0))
-        if rule.get("type") in (KEYWORD, LLM):
-            form.rowconfigure(1, weight=1)  # 关键词列表 / AI 提示词占满剩余高度
+        if rule.get("type") in (KEYWORD, LLM, LANGUAGE):
+            form.rowconfigure(1, weight=1)  # 关键词列表 / AI 提示词 / 语言选择器占满剩余高度
         if rule.get("type") in (EXCLUDE, MUTUAL):
             form.rowconfigure(list_row, weight=1)  # 名单占满剩余高度
         form.columnconfigure(1, weight=1)
@@ -1085,6 +1287,14 @@ class RuleEditor(ttk.Frame):
                 if limit_users_var.get() and not mutual_users:
                     err_label.config(text="已开启名单筛选，但尚未添加任何目标玩家", foreground=WARN)
                 elif not err_label.cget("text").startswith("数量需为整数"):
+                    err_label.config(text="")
+            elif rule.get("type") == LANGUAGE:
+                current["languages"] = list(selected_langs)
+                if mode_var is not None:
+                    current["mode"] = mode_var.get()
+                if not selected_langs:
+                    err_label.config(text="还没有选择任何语言，此规则暂不会命中任何玩家", foreground=WARN)
+                else:
                     err_label.config(text="")
             self._refresh_tree_item(current)
             self.config.schedule_save()

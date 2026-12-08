@@ -14,6 +14,7 @@ CANNED_PROFILES = [
         "bioLinks": [],
         "pronouns": "she/her",
         "tags": ["system_trust_basic"],
+        "languages": ["jpn", "eng"],
         "currentAvatarThumbnailImageUrl": "",
     },
     {
@@ -23,6 +24,7 @@ CANNED_PROFILES = [
         "bioLinks": ["https://jack-miller.example.com"],
         "pronouns": "he/him",
         "tags": ["system_trust_known"],
+        "languages": ["eng", "jpn"],
         "currentAvatarThumbnailImageUrl": "",
     },
     {
@@ -32,6 +34,7 @@ CANNED_PROFILES = [
         "bioLinks": ["https://x.com/alice_vrc", "https://alice.example.com"],
         "pronouns": "",
         "tags": [],
+        "languages": ["eng"],
         "currentAvatarThumbnailImageUrl": "",
     },
     {
@@ -41,6 +44,7 @@ CANNED_PROFILES = [
         "bioLinks": ["https://bobbooth.example.com"],
         "pronouns": "",
         "tags": ["system_trust_veteran"],
+        "languages": ["zho", "cmn"],
         "currentAvatarThumbnailImageUrl": "",
     },
     {
@@ -50,6 +54,7 @@ CANNED_PROFILES = [
         "bioLinks": [],
         "pronouns": "",
         "tags": [],
+        "languages": ["zho"],
         "currentAvatarThumbnailImageUrl": "",
     },
     {
@@ -59,6 +64,7 @@ CANNED_PROFILES = [
         "bioLinks": ["https://youtube.com/@diana_vrc"],
         "pronouns": "she/her",
         "tags": [],
+        "languages": ["zho", "yue", "eng"],
         "currentAvatarThumbnailImageUrl": "",
     },
     {
@@ -68,6 +74,7 @@ CANNED_PROFILES = [
         "bioLinks": [],
         "pronouns": "",
         "tags": [],
+        "languages": ["zxx"],
         "currentAvatarThumbnailImageUrl": "",
     },
 ]
@@ -96,6 +103,14 @@ class FakeAPI:
         self.by_id = {p["id"]: p for p in all_profiles}
         self.status = "join me"
         self.status_description = "演示初始状态"
+
+    def get_config(self):
+        from languages import DEFAULT_SPOKEN_LANGUAGES
+        return {"constants": {"LANGUAGE": {"SPOKEN_LANGUAGE_OPTIONS": dict(DEFAULT_SPOKEN_LANGUAGES)}}}
+
+    def get_spoken_languages(self):
+        from languages import DEFAULT_SPOKEN_LANGUAGES
+        return dict(DEFAULT_SPOKEN_LANGUAGES)
 
     def get_me(self):
         return {

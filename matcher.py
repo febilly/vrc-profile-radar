@@ -16,8 +16,9 @@ from concurrent.futures import ThreadPoolExecutor
 import requests
 
 import rules as rules_mod
+from languages import extract_profile_languages
 from rules import (
-    Rule, KEYWORD, REGEX, LLM, EXCLUDE, MUTUAL, compare_count, format_rule_display_name
+    Rule, KEYWORD, REGEX, LLM, EXCLUDE, MUTUAL, LANGUAGE, compare_count, format_rule_display_name
 )
 from plugin_manager import PluginManager, PluginUserInfo
 from presence_rules import classify_instance_privacy
@@ -64,7 +65,7 @@ def parse_mutual_count(data):
     return None
 
 PROFILE_FIELDS = (
-    "displayName", "bio", "bioLinks", "pronouns", "tags", "trustTags",
+    "displayName", "bio", "bioLinks", "pronouns", "tags", "trustTags", "languages",
     "status", "statusDescription", "date_joined", "last_platform",
     "iconUrl", "profilePicOverride", "userIcon",
     "currentAvatarThumbnailImageUrl", "currentAvatarImageUrl",
@@ -79,7 +80,8 @@ def slim_profile(full):
     """从 API 原始响应提取匹配与展示所需的字段。
 
     头像按 fallback 链取（/profile 与 /users 现在只返回 iconUrl，旧字段保留兜底）；
-    tags 缺失时用 trustTags（/profile 返回的信任等级）代替。
+    tags 缺失时用 trustTags（/profile 返回的信任等级）代替；
+    languages 同时兼容 /profile 的 languages 字段与 /users 的 language_* 标签。
     """
     profile = {
         "displayName": full.get("displayName", ""),
@@ -90,6 +92,7 @@ def slim_profile(full):
         "status": full.get("status", ""),
         "statusDescription": full.get("statusDescription", ""),
         "date_joined": full.get("date_joined", ""),
+        "languages": extract_profile_languages(full),
     }
     tags = full.get("tags") or full.get("trustTags")
     if tags:
@@ -109,7 +112,7 @@ def _refresh_hit_display(hit, rule):
     hit["name"] = rule.name
     if rule.type == LLM:
         hit["label"] = rules_mod.chip_label(rule, reason=hit.get("reason", ""))
-    elif rule.type in (KEYWORD, REGEX):
+    elif rule.type in (KEYWORD, REGEX, LANGUAGE):
         hit["label"] = rules_mod.chip_label(rule, hits=hit.get("hits") or [])
 
 
@@ -448,6 +451,7 @@ class Matcher:
             # ---- 阶段 1：优先利用已有信息（内存缓存/本地SQLite缓存/已知昵称）立即进行初筛匹配并推送，
             #             同时收集本轮真正需要通过 API 拉取的任务（未过期的跳过，缺失优先，过期按老到新） ----
             mutual_rules = self._enabled_rules(MUTUAL)
+            need_languages = bool(self._enabled_rules(LANGUAGE))
             me = self._get_me_uid() if mutual_rules else ""
             need_mutual_count = bool(me and any(not getattr(r, "limit_users", False) for r in mutual_rules))
             need_mutual_friends = bool(me and any(getattr(r, "limit_users", False) for r in mutual_rules))
@@ -469,22 +473,24 @@ class Matcher:
                     mem = self._profiles.get(uid)
                 if mem is not None:
                     mem_ts = mem.get("_fetched_at")
-                    if mem_ts is None or (now - mem_ts < profile_ttl):
+                    missing_langs = need_languages and has_api and ("languages" not in mem)
+                    if (mem_ts is None or (now - mem_ts < profile_ttl)) and not missing_langs:
                         fresh_profile = mem
                     else:
-                        # 内存里的资料已超过有效期：移出 _profiles，待阶段 2 刷新
+                        # 内存里的资料已超过有效期（或旧缓存缺少 languages 字段）：移出 _profiles，待阶段 2 刷新
                         with self._lock:
                             if self._profiles.get(uid) is mem:
                                 self._profiles.pop(uid, None)
                         stale_profile = mem
-                        stale_fetched_at = mem_ts
+                        stale_fetched_at = mem_ts or 0.0
 
                 if fresh_profile is None:
                     cached_data, fetched_at = self.cache.get_profile(uid)
                     if cached_data:
                         cached_copy = dict(cached_data)
                         cached_copy["_fetched_at"] = fetched_at
-                        if now - fetched_at < profile_ttl:
+                        missing_langs = need_languages and has_api and ("languages" not in cached_data)
+                        if now - fetched_at < profile_ttl and not missing_langs:
                             fresh_profile = cached_copy
                             with self._lock:
                                 self._profiles[uid] = fresh_profile
@@ -507,7 +513,7 @@ class Matcher:
                 else:
                     # 缺失资料：先用已知昵称初筛，同时以最高优先级（tier=0）排入获取队列
                     if player.get("name"):
-                        temp_profile = {"displayName": player["name"], "bio": "", "bioLinks": []}
+                        temp_profile = {"displayName": player["name"], "bio": "", "bioLinks": [], "languages": []}
                         self._apply_local_rules(uid, temp_profile)
                         self._apply_plugin_rules(uid, temp_profile)
                     fetch_tasks.append((
@@ -596,7 +602,7 @@ class Matcher:
                             if started_event is not None:
                                 api_local.on_dispatch = started_event.set
                         if kind == "profile":
-                            profile = self._get_profile(uid)
+                            profile = self._get_profile(uid, require_languages=need_languages)
                             if self._stop.is_set():
                                 return uid, kind, False
                             if profile is None:
@@ -723,21 +729,22 @@ class Matcher:
                 self._fetching_counts.clear()
             self.last_scan_time = time.time()
 
-    def _get_profile(self, uid):
+    def _get_profile(self, uid, require_languages=False):
         now = time.time()
         ttl = self.profile_cache_hours * 3600
+        has_api = bool(self.api and self.api.configured)
         with self._lock:
             mem = self._profiles.get(uid)
         if mem is not None:
             mem_ts = mem.get("_fetched_at")
-            if mem_ts is None or now - mem_ts < ttl:
+            if (mem_ts is None or now - mem_ts < ttl) and not (require_languages and has_api and "languages" not in mem):
                 return mem
         cached, fetched_at = self.cache.get_profile(uid)
-        if cached and now - fetched_at < ttl:
+        if cached and now - fetched_at < ttl and not (require_languages and has_api and "languages" not in cached):
             cached_copy = dict(cached)
             cached_copy["_fetched_at"] = fetched_at
             return cached_copy  # 简介缓存按时间过期（默认 4 小时），期内直接复用
-        if not self.api or not self.api.configured:
+        if not has_api:
             if cached:
                 cached_copy = dict(cached)
                 cached_copy["_fetched_at"] = fetched_at
@@ -766,7 +773,7 @@ class Matcher:
         enabled_rules_map = {r.id: r for r in enabled_rules}
         hit_rules = []
         for rule in enabled_rules:
-            if rule.type not in (KEYWORD, REGEX):
+            if rule.type not in (KEYWORD, REGEX, LANGUAGE):
                 continue
             hits = rules_mod.match_local(rule, profile)
             if hits:
@@ -787,7 +794,7 @@ class Matcher:
             old_rules = list(entry.get("rules", []))
             preserved = []
             for r in old_rules:
-                if r.get("type") not in (KEYWORD, REGEX):
+                if r.get("type") not in (KEYWORD, REGEX, LANGUAGE):
                     rid = r.get("id")
                     if r.get("type") == "plugin" or r.get("plugin_id") or rid in enabled_rules_map:
                         if rid in enabled_rules_map:
@@ -807,7 +814,7 @@ class Matcher:
                 entry["profile"] = profile
             if profile.get("displayName"):
                 entry["name"] = profile["displayName"]
-            other_rules = [r for r in entry.get("rules", []) if r.get("type") in (KEYWORD, REGEX, MUTUAL, LLM, EXCLUDE)]
+            other_rules = [r for r in entry.get("rules", []) if r.get("type") in (KEYWORD, REGEX, LANGUAGE, MUTUAL, LLM, EXCLUDE)]
             self._update_entry(uid, entry, other_rules + plugin_hits)
 
     def _run_llm_rules(self):

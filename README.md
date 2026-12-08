@@ -113,12 +113,13 @@ python main.py --clear-llm-cache  # 清空 LLM 结果缓存
 
 通用设置页点击「测试 Cookie」可验证是否有效。**Cookie 等同账号凭证，不要泄露给任何人。**
 
-## 雷达规则类型（五种 + 插件）
+## 雷达规则类型（六种 + 插件）
 
 | 类型 | 字段 | 说明 |
 | --- | --- | --- |
 | 关键词 | `keywords`、`mode`、`fields` | `mode`: 命中任一 / 全部命中；匹配不区分大小写；`fields`: 简介 / 链接 / 昵称 / 代词 / 状态描述 / 标签 |
 | 正则 | `pattern`、`fields` | 常用 `-i` 忽略大小写已内置；表单里可填测试文本实时验证 |
+| 语言 | `languages`、`mode` | 按个人资料设置的语言筛选（`mode`: 命中任一 / 全部命中）；语言列表可从 VRChat 公开接口 `GET /api/1/config` 自动同步 |
 | AI判断 | `prompt` | 自然语言描述判断标准，发给兼容 OpenAI 的大模型逐人判断 |
 | 排除 | `exclude_self`、`exclude_friends`、`users` | 命中的玩家从悬浮窗结果中**剔除**（支持搜索选人加入名单） |
 | 共同好友 | `operator`、`count` | 玩家与 Cookie 账号的共同好友数量满足条件（结果按 24 小时缓存） |

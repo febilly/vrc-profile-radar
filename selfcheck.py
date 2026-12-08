@@ -1024,7 +1024,8 @@ def test_plugins_and_placeholders():
         plugins = pm.get_all_plugins()
         builtin_ids = {p.id for p in plugins if p.is_builtin}
         check("内置插件全部加载",
-              {"builtin_keyword", "builtin_regex", "builtin_mutual_friends", "builtin_llm", "builtin_exclude"}.issubset(builtin_ids))
+              {"builtin_keyword", "builtin_regex", "builtin_language",
+               "builtin_mutual_friends", "builtin_llm", "builtin_exclude"}.issubset(builtin_ids))
 
         # 3. 验证开发目录下的「用户查找」插件
         user_search_plugin = pm.plugins.get("user_search")
@@ -2812,6 +2813,259 @@ def test_rule_profiles():
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def test_language_rule():
+    print("== 语言规则（内置规则 + API 语言表 + 缓存兼容 + UI） ==")
+    import languages as lang_mod
+    from rules import LANGUAGE
+    from matcher import slim_profile
+
+    # 1. 内置语言表完整性（含全部 68 种官方语言）
+    defaults = lang_mod.DEFAULT_SPOKEN_LANGUAGES
+    check("内置语言表包含 68 种 VRChat 官方语言", len(defaults) == 68, str(len(defaults)))
+    expected_samples = {
+        "afr": "Afrikaans",
+        "ara": "العربية",
+        "ase": "American Sign Language",
+        "cmn": "官话",
+        "eng": "English",
+        "jpn": "日本語",
+        "jsl": "日本手話",
+        "kor": "한국어",
+        "tok": "toki pona",
+        "tws": "潮州話",
+        "wuu": "吳語",
+        "yue": "廣東話",
+        "zho": "中文",
+        "zxx": "No linguistic content",
+    }
+    check("关键语言代码与官方展示名一致",
+          all(defaults.get(k) == v for k, v in expected_samples.items()))
+
+    # 2. 解析 /config 响应 & 动态刷新语言表（离线 mock API）
+    parsed = lang_mod.extract_spoken_languages_from_config({
+        "constants": {
+            "LANGUAGE": {
+                "SPOKEN_LANGUAGE_OPTIONS": {
+                    "eng": "English",
+                    "jpn": "日本語",
+                    "xtest": "TestLang",
+                }
+            }
+        }
+    })
+    check("从 /config 解析 SPOKEN_LANGUAGE_OPTIONS",
+          parsed == {"eng": "English", "jpn": "日本語", "xtest": "TestLang"}, repr(parsed))
+
+    class _MockConfigAPI:
+        def get_config(self):
+            return {
+                "constants": {
+                    "LANGUAGE": {
+                        "SPOKEN_LANGUAGE_OPTIONS": dict(defaults, xmock="Mockish")
+                    }
+                }
+            }
+
+    saved_runtime = lang_mod.get_spoken_languages()
+    saved_synced = lang_mod.is_synced_from_api()
+    try:
+        opts, ok, err = lang_mod.fetch_spoken_languages(api=_MockConfigAPI())
+        check("fetch_spoken_languages 合并 API 新语言并标记已同步",
+              ok and err == "" and opts.get("xmock") == "Mockish" and lang_mod.is_synced_from_api())
+
+        class _FailAPI:
+            def get_config(self):
+                raise RuntimeError("boom")
+
+        opts2, ok2, err2 = lang_mod.fetch_spoken_languages(api=_FailAPI())
+        check("API 失败时优雅回退已有语言表",
+              (not ok2) and "boom" in err2 and opts2.get("jpn") == "日本語")
+    finally:
+        with lang_mod._LOCK:
+            lang_mod._RUNTIME_LANGUAGES.clear()
+            lang_mod._RUNTIME_LANGUAGES.update(saved_runtime)
+            lang_mod._SYNCED_FROM_API = saved_synced
+
+    # 3. 归一化与玩家资料语言提取（同时兼容 /profile languages 与 /users tags）
+    check("归一化 language_ 前缀/大小写/展示名",
+          lang_mod.normalize_language_code("language_JPN") == "jpn"
+          and lang_mod.normalize_language_code("官话") == "cmn"
+          and lang_mod.normalize_language_code("No linguistic content") == "zxx")
+
+    p_profile = slim_profile({
+        "displayName": "Polyglot",
+        "bio": "hi",
+        "languages": ["language_eng", "jpn", "ENG"],
+        "tags": ["system_trust_veteran", "language_cmn", "language_jpn"],
+    })
+    check("slim_profile 合并去重 languages 与 language_* tags",
+          p_profile.get("languages") == ["eng", "jpn", "cmn"], repr(p_profile.get("languages")))
+
+    # 4. 规则解析、匹配、标签显示、导入导出
+    r_any = Rule.from_dict({
+        "id": "lang-any", "name": "中日玩家", "type": LANGUAGE,
+        "languages": ["language_jpn", "cmn", "JPN"], "mode": "any", "display": "hits",
+    })
+    check("语言规则解析自动归一化去重", r_any.languages == ["jpn", "cmn"], repr(r_any.languages))
+    check("语言规则 to_dict 往返无损", Rule.from_dict(r_any.to_dict()).languages == ["jpn", "cmn"])
+    hits_any = rules_mod.match_local(r_any, p_profile)
+    check("语言规则 any 模式命中返回展示名", hits_any == ["日本語", "官话"], repr(hits_any))
+    check("语言规则 hits 显示模式标签",
+          rules_mod.chip_label(r_any, hits=rules_mod.display_hits(r_any, p_profile)) == "日本語、官话")
+    r_name_hits = Rule.from_dict(dict(r_any.to_dict(), display="name_hits"))
+    check("语言规则 name_hits 显示模式标签",
+          rules_mod.chip_label(r_name_hits, hits=hits_any) == "中日玩家：日本語、官话")
+
+    r_all_ok = Rule.from_dict({
+        "id": "lang-all-1", "name": "双语", "type": LANGUAGE,
+        "languages": ["eng", "jpn"], "mode": "all",
+    })
+    r_all_miss = Rule.from_dict({
+        "id": "lang-all-2", "name": "三语", "type": LANGUAGE,
+        "languages": ["eng", "jpn", "kor"], "mode": "all",
+    })
+    check("语言规则 all 模式全部拥有才命中",
+          rules_mod.match_language(r_all_ok, p_profile) == ["English", "日本語"]
+          and rules_mod.match_language(r_all_miss, p_profile) == [])
+
+    # 哈希与签名
+    h1 = rules_mod.rule_hash(r_any)
+    h2 = rules_mod.rule_hash(Rule.from_dict(dict(r_any.to_dict(), mode="all")))
+    check("语言规则哈希区分 mode", h1 != h2)
+    s1 = rule_signature(r_any)
+    s2 = rule_signature(Rule.from_dict(dict(r_any.to_dict(), languages=["jpn"])))
+    check("语言规则签名区分 languages", s1 != s2)
+
+    loaded, skipped = load_rules_payload([
+        {"name": "合法语言", "type": "language", "languages": ["jpn", "zxx"]},
+        {"name": "空语言", "type": "language", "languages": []},
+    ])
+    check("导入导出支持语言规则并跳过空语言规则",
+          len(loaded) == 1 and loaded[0].languages == ["jpn", "zxx"] and skipped == 1,
+          "%d/%d" % (len(loaded), skipped))
+
+    # 5. 流水线匹配 + 旧缓存缺少 languages 字段时自动按需刷新一次
+    tmpdir = tempfile.mkdtemp()
+    try:
+        cfg = config_mod.Config(os.path.join(tmpdir, "c.json"))
+        cfg.set([
+            {"id": "l1", "name": "会日语", "type": "language", "languages": ["jpn"],
+             "mode": "any", "display": "hits", "color": "#4de5ff", "enabled": True},
+            {"id": "l2", "name": "英日双语", "type": "language", "languages": ["eng", "jpn"],
+             "mode": "all", "display": "name", "enabled": True},
+        ], "rules")
+        cache = CacheStore(os.path.join(tmpdir, "c.db"))
+        # 预置一条未过期但缺少 languages 字段的旧版缓存记录
+        cache.put_profile("usr_legacy", {"displayName": "LegacyUser", "bio": "old cache", "bioLinks": []})
+
+        fetch_calls = []
+
+        class _LangAPI:
+            configured = True
+
+            def get_me(self):
+                return {"id": "usr_me"}
+
+            def get_mutual_friends(self, uid):
+                return []
+
+            def get_profile(self, uid):
+                fetch_calls.append(uid)
+                if uid == "usr_legacy":
+                    return {"id": uid, "displayName": "LegacyUser", "bio": "old cache",
+                            "bioLinks": [], "languages": ["jpn", "eng"]}
+                if uid == "usr_nolang":
+                    return {"id": uid, "displayName": "NoLangUser", "bio": "", "bioLinks": [], "languages": []}
+                return {"id": uid, "displayName": "Other", "bio": "", "bioLinks": [], "languages": ["zho"]}
+
+        m = Matcher(cfg, cache, api=_LangAPI())
+        m.handle_log_event({"kind": "world", "location": "wrld_1:1~region(jp)", "world_id": "wrld_1", "time": "t1"})
+        m.handle_log_event({"kind": "join", "name": "LegacyUser", "user_id": "usr_legacy", "time": "t1"})
+        m.handle_log_event({"kind": "join", "name": "NoLangUser", "user_id": "usr_nolang", "time": "t1"})
+        m.run_scan()
+
+        check("启用语言规则时旧缓存缺少 languages 会自动刷新一次",
+              "usr_legacy" in fetch_calls, repr(fetch_calls))
+        with m._lock:
+            legacy_match = m._matches.get("usr_legacy")
+            nolang_match = m._matches.get("usr_nolang")
+        hit_ids = {r["id"] for r in (legacy_match or {}).get("rules", [])}
+        check("流水线语言规则 any 与 all 同时命中",
+              hit_ids == {"l1", "l2"} and nolang_match is None, repr(hit_ids))
+        l1_hit = next((r for r in (legacy_match or {}).get("rules", []) if r["id"] == "l1"), None)
+        check("流水线语言规则透传命中词标签与颜色",
+              l1_hit and l1_hit.get("label") == "日本語" and l1_hit.get("color") == "#4de5ff", repr(l1_hit))
+
+        # 再次扫描：legacy 与 nolang 均已带 languages 缓存，不应再次请求 API
+        fetch_calls.clear()
+        m.run_scan()
+        check("刷新后 languages（含空列表）已落库，重扫不重复请求 API",
+              fetch_calls == [], repr(fetch_calls))
+
+        # 6. UI 编辑器 & 详情弹窗验证
+        import tkinter as tk
+        import theme
+        from main_window import RuleEditor, rule_summary, TYPE_LABEL
+        from overlay import Overlay
+
+        check("TYPE_LABEL 包含语言规则", TYPE_LABEL.get(LANGUAGE) == "语言")
+        check("rule_summary 正确汇总语言规则",
+              "日本語" in rule_summary({"type": "language", "languages": ["jpn", "cmn"], "mode": "any"})
+              and rule_summary({"type": "language", "languages": []}) == "未选语言")
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            theme.apply_dark_style(root)
+            editor = RuleEditor(root, cfg, get_api=lambda: None, matcher=m)
+            editor._add(LANGUAGE)
+            root.update()
+            added = cfg.rules[-1]
+            check("RuleEditor 可新增语言规则并渲染表单",
+                  added.get("type") == LANGUAGE and editor.selected_id == added.get("id"))
+
+            ov = Overlay(root, cfg, m, open_main=lambda *_: None, on_quit=lambda: None)
+            detail_win = ov._show_detail(legacy_match)
+            root.update()
+            time.sleep(0.05)
+            root.update()
+
+            def _collect_texts(widget):
+                out = []
+                try:
+                    t = widget.cget("text")
+                    if t:
+                        out.append(str(t))
+                except Exception:
+                    pass
+                for ch in widget.winfo_children():
+                    out.extend(_collect_texts(ch))
+                return out
+
+            texts = _collect_texts(detail_win)
+            check("详情弹窗展示玩家个人资料语言",
+                  any("语言：" in t and "日本語" in t and "English" in t for t in texts), repr(texts))
+            detail_win.destroy()
+            ov.destroy()
+            editor.destroy()
+        finally:
+            try:
+                for aid in root.tk.call("after", "info"):
+                    try:
+                        root.after_cancel(aid)
+                    except Exception:
+                        pass
+                root.update()
+            except Exception:
+                pass
+            try:
+                root.destroy()
+            except Exception:
+                pass
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def run():
     print("开始自检（不联网、不依赖 VRChat）\n")
     test_log_parsing()
@@ -2819,6 +3073,7 @@ def run():
     test_trust_levels()
     test_rules()
     test_exclude_mutual_rules()
+    test_language_rule()
     test_cache()
     test_cache_retention_and_fetch_priority()
     test_encounter_tracking()

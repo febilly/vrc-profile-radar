@@ -3266,6 +3266,148 @@ def test_i18n():
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def test_db_lock_handling():
+    print("== 缓存数据库锁定检测、防卡死与恢复提示 ==")
+    import sqlite3
+    import time as _time
+    import tkinter as tk
+    import theme
+    from main_window import MainWindow, DatabaseLockedDialog
+
+    tmpdir = tempfile.mkdtemp()
+    holder = None
+    store = None
+    store_startup = None
+    try:
+        db_path = os.path.join(tmpdir, "locked.db")
+        store = CacheStore(db_path, timeout=0.1, lock_cooldown=2.0)
+        store.put_profile("usr_init", {"displayName": "Init"})
+        check("初始正常写入并读取", store.get_profile("usr_init")[0] == {"displayName": "Init"})
+
+        # 外部程序独占锁定数据库（模拟 SQLite 浏览器/编辑器锁库）
+        holder = sqlite3.connect(db_path, isolation_level=None, timeout=0.1)
+        holder.execute("BEGIN EXCLUSIVE")
+
+        # 1. 启动时数据库已被锁定：不崩溃，自动切换内存兜底并标记 locked
+        store_startup = CacheStore(db_path, timeout=0.1, lock_cooldown=2.0)
+        check("启动时遇锁库不崩溃且标记 is_locked", store_startup.is_locked is True)
+        store_startup.put_profile("usr_mem", {"displayName": "MemUser"})
+        check("启动锁库兜底模式下读写仍可用", store_startup.get_profile("usr_mem")[0] == {"displayName": "MemUser"})
+        ok_s, _ = store_startup.retry_connection()
+        check("未解锁时 retry_connection 返回 False", ok_s is False)
+
+        # 2. 运行中遇锁库：短超时 + 冷却期内后续调用 0ms 跳过，绝不拖死 UI
+        events = []
+        store.add_lock_listener(lambda ev: events.append(ev))
+        t0 = _time.monotonic()
+        w_ok = store.put_profile("usr_new", {"displayName": "New"})
+        check("锁库时写入返回 False 不抛异常", w_ok is False)
+        check("锁库时标记 is_locked 并通知监听器", store.is_locked is True and any(e.get("locked") for e in events))
+
+        # 冷却期内批量读写（模拟 8 个扫描线程 + UI 每秒轮询 get_encounters）应立即返回
+        t1 = _time.monotonic()
+        for i in range(10):
+            store.put_profile("usr_%d" % i, {"displayName": "P%d" % i})
+            store.record_encounter("usr_%d" % i, "visit_1", True)
+            store.get_encounters(["usr_%d" % i])
+        cooldown_elapsed = _time.monotonic() - t1
+        check("冷却期内批量读写不阻塞 (<0.3s)", cooldown_elapsed < 0.3, "%.3fs" % cooldown_elapsed)
+        check("锁库时 clear_llm 返回 False", store.clear_llm() is False)
+        check("锁库时 clear_profiles 返回 False", store.clear_profiles() is False)
+
+        # 3. 临时模式：读写全部走内存，不触碰磁盘
+        store.set_temporary_mode(True)
+        check("切换临时模式标记生效", store.is_temporary_mode is True)
+        store.put_profile("usr_temp", {"displayName": "TempUser"})
+        check("临时模式下内存缓存可正常读写", store.get_profile("usr_temp")[0] == {"displayName": "TempUser"})
+        check("锁未释放时重试仍失败", store.retry_connection()[0] is False)
+
+        # 4. UI 弹窗与顶部横幅交互
+        root = tk.Tk()
+        root.withdraw()
+        theme.init_scaling(root)
+        theme.apply_dark_style(root)
+        win = None
+        try:
+            cfg = config_mod.Config(os.path.join(tmpdir, "ui_lock.json"))
+            # 使用独立锁库实例驱动 MainWindow，验证弹窗 -> 临时模式横幅 -> 解锁后重试恢复
+            store_ui = CacheStore(db_path, timeout=0.1, lock_cooldown=2.0)
+            m = Matcher(cfg, store_ui, api=None)
+            win = MainWindow(root, cfg, m, apply_hooks=[])
+            root.update()
+            win._check_initial_db_lock()
+            root.update()
+            check("检测到锁库后弹出 DatabaseLockedDialog",
+                  isinstance(win._db_lock_dialog, DatabaseLockedDialog) and win._db_lock_dialog.winfo_exists())
+
+            # 未解锁时在弹窗点击重试：弹窗保持打开并展示提示文案
+            win._db_lock_dialog._do_retry()
+            root.update()
+            check("未解锁点击重试后弹窗保持打开并提示仍被占用",
+                  win._db_lock_dialog is not None
+                  and win._db_lock_dialog.winfo_exists()
+                  and bool(win._db_lock_dialog.feedback_lbl.cget("text")))
+
+            # 点击「暂不写入缓存，继续运行」：关闭弹窗、进入临时模式、主窗口顶部显示警告横幅
+            win._db_lock_dialog._do_temp_mode()
+            root.update()
+            check("选择临时模式后关闭弹窗并进入 temporary_mode", store_ui.is_temporary_mode is True)
+            check("主窗口顶部显示临时模式警告横幅", win._db_lock_banner.winfo_ismapped())
+
+            # 释放外部独占锁后，在横幅点击「重试连接」：恢复磁盘模式并隐藏横幅
+            holder.execute("ROLLBACK")
+            holder.close()
+            holder = None
+
+            win._on_banner_retry()
+            root.update()
+            check("解锁后点击横幅重试恢复磁盘连接", store_ui.is_locked is False and store_ui.is_temporary_mode is False)
+            check("恢复连接后顶部警告横幅自动隐藏", not win._db_lock_banner.winfo_ismapped())
+            check("恢复后磁盘写入正常生效", store_ui.put_profile("usr_after", {"displayName": "After"}) is True
+                  and store_ui.get_profile("usr_after")[0] == {"displayName": "After"})
+            store_ui.close()
+        finally:
+            if win is not None:
+                try:
+                    win.top.destroy()
+                except Exception:
+                    pass
+            try:
+                for aid in root.tk.call("after", "info"):
+                    try:
+                        root.after_cancel(aid)
+                    except Exception:
+                        pass
+                root.update()
+            except Exception:
+                pass
+            root.destroy()
+
+        # 5. 验证 store 与 store_startup 均可在解锁后恢复磁盘连接
+        ok1, _ = store.retry_connection()
+        ok2, _ = store_startup.retry_connection()
+        check("解锁后原 CacheStore 恢复正常磁盘读写",
+              ok1 and not store.is_locked and not store.is_temporary_mode
+              and store.get_profile("usr_after")[0] == {"displayName": "After"})
+        check("解锁后启动遇锁的 CacheStore 成功初始化表并恢复",
+              ok2 and not store_startup.is_locked
+              and store_startup.get_profile("usr_init")[0] == {"displayName": "Init"})
+    finally:
+        if holder is not None:
+            try:
+                holder.execute("ROLLBACK")
+                holder.close()
+            except Exception:
+                pass
+        for s in (store, store_startup):
+            if s is not None:
+                try:
+                    s.close()
+                except Exception:
+                    pass
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def run():
     from unittest.mock import patch
     import i18n
@@ -3281,6 +3423,7 @@ def run():
         test_exclude_mutual_rules()
         test_language_rule()
         test_cache()
+        test_db_lock_handling()
         test_cache_retention_and_fetch_priority()
         test_encounter_tracking()
         test_extract_json()

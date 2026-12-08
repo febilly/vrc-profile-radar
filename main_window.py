@@ -5,7 +5,10 @@
 """
 import json
 import os
+import queue
 import re
+import subprocess
+import sys
 import threading
 import time
 import tkinter as tk
@@ -291,6 +294,171 @@ def tree_values(rule, matcher=None):
             rule_summary(rule))
 
 
+def _reveal_file_in_explorer(path):
+    """在系统文件管理器中定位数据库文件（失败时回退打开所在目录）。"""
+    if not path or path == ":memory:":
+        return
+    norm = os.path.normpath(os.path.abspath(path))
+    folder = os.path.dirname(norm)
+    try:
+        if sys.platform == "win32":
+            if os.path.exists(norm):
+                subprocess.Popen(["explorer", "/select," + norm])
+                return
+            if folder and os.path.isdir(folder):
+                os.startfile(folder)
+                return
+        elif folder and os.path.isdir(folder):
+            if sys.platform == "darwin":
+                subprocess.Popen(["open", "-R", norm] if os.path.exists(norm) else ["open", folder])
+            else:
+                subprocess.Popen(["xdg-open", folder])
+    except Exception:
+        if folder and os.path.isdir(folder) and hasattr(os, "startfile"):
+            try:
+                os.startfile(folder)
+            except Exception:
+                pass
+
+
+class DatabaseLockedDialog(tk.Toplevel):
+    """缓存数据库被其他程序占用（SQLite locked）时的友好提示与操作对话框。"""
+
+    def __init__(self, parent, db_path, on_retry, on_temp_mode, on_quit=None):
+        super().__init__(parent)
+        self.title(t("db_lock.dialog_title"))
+        self.configure(bg=BG)
+        self.resizable(False, False)
+        self._db_path = db_path or ""
+        self._on_retry = on_retry
+        self._on_temp_mode = on_temp_mode
+        self._on_quit = on_quit
+        self._closed = False
+        self.choice = None  # "retry" | "temp" | "quit" | "recovered"
+
+        # 注意：不设 transient（root 是 withdrawn 的），用置顶提升确保弹窗可见
+        try:
+            self.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+
+        body = tk.Frame(self, bg=BG, padx=theme.px(18), pady=theme.px(14))
+        body.pack(fill="both", expand=True)
+
+        # 标题行
+        head = tk.Frame(body, bg=BG)
+        head.pack(fill="x")
+        tk.Label(
+            head, text="⚠", bg=BG, fg=WARN, font=(theme.FONT, 15, "bold"),
+        ).pack(side="left", padx=(0, theme.px(8)))
+        tk.Label(
+            head, text=t("db_lock.headline"), bg=BG, fg=FG,
+            font=(theme.FONT, 11, "bold"), justify="left",
+        ).pack(side="left", fill="x", expand=True)
+
+        # 说明文案
+        tk.Label(
+            body, text=t("db_lock.body"), bg=BG, fg=FG_DIM,
+            font=(theme.FONT, 9), justify="left", anchor="w",
+            wraplength=theme.px(460),
+        ).pack(fill="x", pady=(theme.px(10), theme.px(10)))
+
+        # 数据库文件路径
+        path_row = tk.Frame(body, bg=BG)
+        path_row.pack(fill="x", pady=(0, theme.px(8)))
+        tk.Label(
+            path_row, text=t("db_lock.path_label") + ":", bg=BG, fg=FG_DIM,
+            font=(theme.FONT, 9),
+        ).pack(side="left", padx=(0, theme.px(6)))
+        self._path_var = tk.StringVar(value=self._db_path)
+        path_entry = ttk.Entry(path_row, textvariable=self._path_var, state="readonly", width=48)
+        path_entry.pack(side="left", fill="x", expand=True)
+
+        # 实时重试反馈
+        self.feedback_lbl = tk.Label(
+            body, text="", bg=BG, fg=WARN, font=(theme.FONT, 9),
+            justify="left", anchor="w", wraplength=theme.px(460),
+        )
+        self.feedback_lbl.pack(fill="x", pady=(theme.px(2), theme.px(10)))
+
+        # 操作按钮区
+        btn_row = ttk.Frame(body)
+        btn_row.pack(fill="x")
+        btn(btn_row, t("db_lock.btn_open_dir"), self._open_location).pack(side="left")
+        if self._on_quit is not None:
+            btn(btn_row, t("db_lock.btn_quit"), self._do_quit).pack(side="left", padx=(theme.px(6), 0))
+        btn(btn_row, t("db_lock.btn_retry"), self._do_retry, style="Accent.TButton").pack(side="right")
+        btn(btn_row, t("db_lock.btn_temp_mode"), self._do_temp_mode).pack(side="right", padx=(0, theme.px(8)))
+
+        self.protocol("WM_DELETE_WINDOW", self._do_temp_mode)
+        self.bind("<Escape>", lambda _e: self._do_temp_mode())
+        self.bind("<Return>", lambda _e: self._do_retry())
+        self.lift()
+        try:
+            self.focus_force()
+        except Exception:
+            pass
+
+    def _open_location(self):
+        _reveal_file_in_explorer(self._db_path)
+
+    def _do_retry(self):
+        if self._closed:
+            return
+        ok, _err = (self._on_retry() if callable(self._on_retry) else (True, ""))
+        if ok:
+            self.choice = "retry"
+            self._closed = True
+            try:
+                self.destroy()
+            except Exception:
+                pass
+        else:
+            try:
+                self.feedback_lbl.config(text=t("db_lock.retry_still_locked"), fg=WARN)
+            except tk.TclError:
+                pass
+
+    def _do_temp_mode(self):
+        if self._closed:
+            return
+        self.choice = "temp"
+        self._closed = True
+        if callable(self._on_temp_mode):
+            try:
+                self._on_temp_mode()
+            except Exception:
+                pass
+        try:
+            self.destroy()
+        except Exception:
+            pass
+
+    def _do_quit(self):
+        if self._closed:
+            return
+        self.choice = "quit"
+        self._closed = True
+        try:
+            self.destroy()
+        except Exception:
+            pass
+        if callable(self._on_quit):
+            self._on_quit()
+
+    def mark_recovered(self):
+        """后台自动恢复连接时关闭弹窗。"""
+        if self._closed:
+            return
+        self.choice = "recovered"
+        self._closed = True
+        try:
+            if self.winfo_exists():
+                self.destroy()
+        except Exception:
+            pass
+
+
 class MainWindow:
     def __init__(self, root, config, matcher, apply_hooks, overlay=None, on_quit=None,
                  presence_engine=None):
@@ -302,6 +470,14 @@ class MainWindow:
         self.overlay = overlay
         self.presence_engine = presence_engine
         self._is_demo = bool(getattr(root, "_demo", False))
+        self._content_area = None
+        self._db_lock_banner = None
+        self._db_lock_banner_lbl = None
+        self._db_lock_dialog = None
+        self._db_lock_queue = queue.Queue()
+        self._db_lock_poll_after = None
+        self._db_lock_init_after = None
+        self._db_lock_destroyed = False
         self.notebook = None
         self.lang_bar = None
         self.lang_combo = None
@@ -318,8 +494,10 @@ class MainWindow:
         self.top.configure(bg=BG)
         # 关闭主窗口 = 退出整个程序（悬浮窗一并关闭）
         self.top.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.top.bind("<Destroy>", self._on_top_destroy, add="+")
 
         self._build_ui()
+        self._setup_db_lock_watch()
 
     def _build_ui(self, selected_tab_key="radar", selected_radar_sub=0, selected_presence_sub=0):
         config = self.config
@@ -327,7 +505,13 @@ class MainWindow:
         presence_engine = self.presence_engine
         overlay = self.overlay
 
-        self.notebook = ttk.Notebook(self.top)
+        # 顶部数据库占用警告横幅（默认隐藏，仅在临时模式或数据库被锁定时展示）
+        self._build_db_lock_banner()
+
+        self._content_area = tk.Frame(self.top, bg=BG)
+        self._content_area.pack(fill="both", expand=True)
+
+        self.notebook = ttk.Notebook(self._content_area)
         self.notebook.pack(fill="both", expand=True, padx=8, pady=8)
 
         # ---- 1. 雷达（内置二级 Notebook：规则 / 房间 / 插件 / 雷达设置） ----
@@ -412,7 +596,8 @@ class MainWindow:
                 pass
 
     def _build_language_bar(self):
-        self.lang_bar = tk.Frame(self.top, bg=BG)
+        parent = self._content_area if self._content_area is not None else self.top
+        self.lang_bar = tk.Frame(parent, bg=BG)
         globe_img = theme.globe_icon_image(self.top, size=17, color=FG_DIM)
         if globe_img is not None:
             self.lang_icon_lbl = tk.Label(self.lang_bar, image=globe_img, bg=BG)
@@ -507,11 +692,26 @@ class MainWindow:
             except Exception:
                 pass
             self.notebook = None
+        if self._content_area is not None:
+            try:
+                self._content_area.destroy()
+            except Exception:
+                pass
+            self._content_area = None
+        if self._db_lock_banner is not None:
+            try:
+                self._db_lock_banner.destroy()
+            except Exception:
+                pass
+            self._db_lock_banner = None
+            self._db_lock_banner_lbl = None
+
         self._build_ui(
             selected_tab_key=tab_key,
             selected_radar_sub=radar_sub,
             selected_presence_sub=pres_sub,
         )
+        self._sync_db_lock_banner()
         self._update_title()
         if self.overlay is not None and hasattr(self.overlay, "apply_language"):
             try:
@@ -638,6 +838,207 @@ class MainWindow:
             self.profiles_tab.refresh()
         if tab:
             self.select_tab(tab)
+
+    # ---- 缓存数据库占用检测与提示 ----
+
+    def _get_cache(self):
+        return getattr(self.matcher, "cache", None) if self.matcher is not None else None
+
+    def _build_db_lock_banner(self):
+        banner = tk.Frame(
+            self.top, bg="#453008",
+            highlightthickness=1, highlightbackground=WARN, highlightcolor=WARN,
+            padx=theme.px(10), pady=theme.px(5),
+        )
+        lbl = tk.Label(
+            banner, text="", bg="#453008", fg="#ffe6a3",
+            font=(theme.FONT, 9), anchor="w", justify="left",
+        )
+        lbl.pack(side="left", fill="x", expand=True)
+        btn(banner, t("db_lock.banner_btn_open"), self._open_db_location).pack(side="right", padx=(theme.px(6), 0))
+        btn(banner, t("db_lock.banner_btn_retry"), self._on_banner_retry, style="Accent.TButton").pack(side="right")
+        self._db_lock_banner = banner
+        self._db_lock_banner_lbl = lbl
+
+    def _sync_db_lock_banner(self, override_text=None):
+        if self._db_lock_banner is None or self._db_lock_banner_lbl is None:
+            return
+        cache = self._get_cache()
+        if cache is None or not hasattr(cache, "get_lock_status"):
+            self._db_lock_banner.pack_forget()
+            return
+        st = cache.get_lock_status()
+        if st.get("temporary_mode") or st.get("locked"):
+            text = override_text or (
+                t("db_lock.banner_temp") if st.get("temporary_mode") else t("db_lock.banner_locked")
+            )
+            self._db_lock_banner_lbl.config(text=text)
+            if not self._db_lock_banner.winfo_ismapped():
+                if self._content_area is not None:
+                    self._db_lock_banner.pack(
+                        side="top", fill="x", padx=8, pady=(8, 0), before=self._content_area,
+                    )
+                else:
+                    self._db_lock_banner.pack(side="top", fill="x", padx=8, pady=(8, 0))
+        else:
+            self._db_lock_banner.pack_forget()
+
+    def _setup_db_lock_watch(self):
+        cache = self._get_cache()
+        if cache is None or not hasattr(cache, "add_lock_listener"):
+            return
+        cache.add_lock_listener(self._on_db_lock_event_bg)
+        self._sync_db_lock_banner()
+        if getattr(cache, "is_locked", False):
+            self._db_lock_init_after = self.top.after(120, self._check_initial_db_lock)
+        self._db_lock_poll_after = self.top.after(300, self._poll_db_lock)
+
+    def _on_db_lock_event_bg(self, event):
+        """后台线程回调：只入队，绝不在此直接触碰 Tkinter。"""
+        if not self._db_lock_destroyed:
+            self._db_lock_queue.put(event)
+
+    def _check_initial_db_lock(self):
+        self._db_lock_init_after = None
+        if self._db_lock_destroyed:
+            return
+        cache = self._get_cache()
+        if cache is not None and getattr(cache, "is_locked", False):
+            self._handle_db_lock_event(cache.get_lock_status())
+
+    def _poll_db_lock(self):
+        self._db_lock_poll_after = None
+        if self._db_lock_destroyed:
+            return
+        try:
+            if not self.top.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        latest = None
+        try:
+            while True:
+                latest = self._db_lock_queue.get_nowait()
+        except queue.Empty:
+            pass
+        if latest is not None:
+            self._handle_db_lock_event(latest)
+        try:
+            if not self._db_lock_destroyed and self.top.winfo_exists():
+                self._db_lock_poll_after = self.top.after(300, self._poll_db_lock)
+        except tk.TclError:
+            pass
+
+    def _emit_db_status(self, text, level="info"):
+        if self.matcher is not None and hasattr(self.matcher, "_status"):
+            try:
+                self.matcher._status(text, level=level)
+            except Exception:
+                pass
+
+    def _handle_db_lock_event(self, event):
+        if self._db_lock_destroyed:
+            return
+        locked = bool(event.get("locked"))
+        temp_mode = bool(event.get("temporary_mode"))
+        if locked and not temp_mode:
+            self._sync_db_lock_banner()
+            self._emit_db_status(t("db_lock.overlay_locked"), level="warn")
+            self._show_db_lock_dialog(event.get("path") or "")
+        elif temp_mode:
+            self._sync_db_lock_banner()
+        else:
+            self._on_db_recovered(rescan=False)
+
+    def _show_db_lock_dialog(self, db_path=""):
+        if self._db_lock_destroyed:
+            return
+        dlg = self._db_lock_dialog
+        if dlg is not None:
+            try:
+                if dlg.winfo_exists():
+                    dlg.lift()
+                    return dlg
+            except tk.TclError:
+                pass
+            self._db_lock_dialog = None
+        cache = self._get_cache()
+        path = db_path or (getattr(cache, "path", "") if cache is not None else "")
+        dlg = DatabaseLockedDialog(
+            self.top,
+            db_path=path,
+            on_retry=self._retry_db_connection,
+            on_temp_mode=self._enter_db_temp_mode,
+            on_quit=self._on_close,
+        )
+        self._db_lock_dialog = dlg
+        return dlg
+
+    def _retry_db_connection(self):
+        cache = self._get_cache()
+        if cache is None or not hasattr(cache, "retry_connection"):
+            return True, ""
+        ok, err = cache.retry_connection()
+        if ok:
+            self._on_db_recovered(rescan=True)
+        return ok, err
+
+    def _on_banner_retry(self):
+        ok, _err = self._retry_db_connection()
+        if not ok:
+            self._sync_db_lock_banner(override_text=t("db_lock.banner_still_locked"))
+
+    def _enter_db_temp_mode(self):
+        cache = self._get_cache()
+        if cache is not None and hasattr(cache, "set_temporary_mode"):
+            cache.set_temporary_mode(True)
+        self._sync_db_lock_banner()
+        self._emit_db_status(t("db_lock.overlay_temp"), level="warn")
+
+    def _open_db_location(self):
+        cache = self._get_cache()
+        path = getattr(cache, "path", "") if cache is not None else getattr(self.config, "cache_path", "")
+        _reveal_file_in_explorer(path)
+
+    def _on_db_recovered(self, rescan=True):
+        had_alert = False
+        dlg = self._db_lock_dialog
+        self._db_lock_dialog = None
+        if dlg is not None:
+            had_alert = True
+            try:
+                dlg.mark_recovered()
+            except Exception:
+                pass
+        if self._db_lock_banner is not None and self._db_lock_banner.winfo_ismapped():
+            had_alert = True
+        self._sync_db_lock_banner()
+        if had_alert or rescan:
+            self._emit_db_status(t("db_lock.overlay_recovered"), level="info")
+        if rescan and self.matcher is not None and hasattr(self.matcher, "rescan"):
+            try:
+                self.matcher.rescan(immediate=True)
+            except Exception:
+                pass
+
+    def _on_top_destroy(self, event=None):
+        if event is not None and event.widget is not self.top:
+            return
+        self._db_lock_destroyed = True
+        for attr in ("_db_lock_poll_after", "_db_lock_init_after"):
+            aid = getattr(self, attr, None)
+            if aid:
+                try:
+                    self.top.after_cancel(aid)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+        cache = self._get_cache()
+        if cache is not None and hasattr(cache, "remove_lock_listener"):
+            try:
+                cache.remove_lock_listener(self._on_db_lock_event_bg)
+            except Exception:
+                pass
 
     def _on_close(self):
         self._flush_all_rule_editors()
@@ -2079,11 +2480,15 @@ class RadarSettingsTab(_BaseSettingsTab):
         self._hint(t("settings.radar.imported", imported=imported, skipped=skipped), OK if imported else WARN)
 
     def _clear_llm(self):
-        self.matcher.cache.clear_llm()
+        if self.matcher.cache.clear_llm() is False:
+            self._hint(t("db_lock.clear_failed"), WARN)
+            return
         self._hint(t("settings.radar.llm_cleared"), OK)
 
     def _clear_profiles(self):
-        self.matcher.cache.clear_profiles()
+        if self.matcher.cache.clear_profiles() is False:
+            self._hint(t("db_lock.clear_failed"), WARN)
+            return
         self._hint(t("settings.radar.profiles_cleared"), OK)
 
 

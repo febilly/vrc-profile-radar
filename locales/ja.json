@@ -4,6 +4,7 @@
   "app.migration_error_title": "VRC ソーシャルアシスタント - データ移行失敗",
   "app.overlay_title": "VRC ソーシャルアシスタント（オーバーレイ）",
   "app.lang_tooltip": "表示言語を切り替え",
+
   "tab.radar": "レーダー",
   "tab.presence": "ステータス切替",
   "tab.reminder": "リマインダー",
@@ -17,6 +18,7 @@
   "tab.presence.history": "切替履歴",
   "tab.placeholder.presence": "ステータス切替モジュールを初期化中…",
   "tab.placeholder.reminder": "リマインダーモジュールを初期化中…",
+
   "common.list_sep": "、",
   "common.copy": "複製",
   "common.copied": "コピー済み",
@@ -51,6 +53,7 @@
   "common.json_files": "JSON ルールファイル",
   "common.all_files": "すべてのファイル",
   "common.and_sep": " かつ ",
+
   "rule_type.keyword": "キーワード",
   "rule_type.regex": "正規表現",
   "rule_type.language": "言語",
@@ -58,12 +61,14 @@
   "rule_type.exclude": "除外",
   "rule_type.mutual_friends": "共通フレンド",
   "rule_type.plugin": "プラグイン",
+
   "field.bio": "プロフィール",
   "field.bioLinks": "リンク",
   "field.displayName": "表示名",
   "field.pronouns": "代名詞",
   "field.statusDescription": "ステータスメッセージ",
   "field.tags": "タグ",
+
   "rule_editor.add_keyword": "＋キーワード",
   "rule_editor.add_regex": "＋正規表現",
   "rule_editor.add_language": "＋言語",
@@ -174,6 +179,7 @@
   "rule_editor.summary.mutual_all": "共通フレンド{op}{count}人",
   "rule_editor.summary.lang_none": "言語未選択",
   "rule_editor.summary.lang_all_prefix": "すべて：",
+
   "status_tab.not_in_instance": "インスタンス未参加",
   "status_tab.instance": "インスタンス「{name}」",
   "status_tab.players": "プレイヤー {count} 人",
@@ -187,6 +193,7 @@
   "status_tab.col.bio": "プロフィール",
   "status_tab.you_suffix": "（自分）",
   "status_tab.enc_fmt": "{total}回 ({pub}/{priv})",
+
   "roster.waiting": "待機中",
   "roster.local": "自分",
   "roster.excluded": "除外済み",
@@ -194,11 +201,13 @@
   "roster.failed": "取得失敗",
   "roster.checked": "確認済み",
   "roster.checking": "確認中",
+
   "rule_pick.total": "計 {count} 件",
   "rule_pick.export_title": "レーダールールをエクスポート：対象を選択",
   "rule_pick.export_confirm": "エクスポート…",
   "rule_pick.import_title": "レーダールールをインポート：対象を選択",
   "rule_pick.import_confirm": "インポート…",
+
   "settings.key.batch_size": "バッチサイズ",
   "settings.key.concurrency": "同時リクエスト数",
   "settings.key.profile_cache_hours": "プロフィールキャッシュ有効時間",
@@ -238,6 +247,7 @@
   "settings.radar.imported": "{imported} 件インポート（重複 {skipped} 件スキップ）",
   "settings.radar.llm_cleared": "LLM キャッシュを消去しました",
   "settings.radar.profiles_cleared": "プロフィールキャッシュを消去しました",
+
   "settings.general.sec_cookie": "VRChat Cookie（vrchat.com ログイン後 F12 → Application → Cookies から取得）",
   "settings.general.two_factor": "twoFactorAuth（任意）",
   "settings.general.test_cookie": "Cookie テスト",
@@ -263,6 +273,7 @@
   "settings.general.open_failed": "開けませんでした: {err}",
   "settings.general.backed_up": "{path} にバックアップしました",
   "settings.general.backup_failed": "バックアップ失敗: {err}",
+
   "plugins.reload": "🔄 プラグイン再読込",
   "plugins.toggle": "有効/無効を切替",
   "plugins.open_dev": "📂 開発フォルダを開く",
@@ -297,6 +308,7 @@
   "plugins.builtin.llm.desc": "内蔵：OpenAI 互換 LLM によるプロフィール意味判定。",
   "plugins.builtin.exclude.name": "除外・ブロックリストフィルター",
   "plugins.builtin.exclude.desc": "内蔵：自分・フレンド・指定ユーザーをレーダー結果から除外。",
+
   "profiles.create_title": "新規プロファイル",
   "profiles.default_new_name": "新規プロファイル",
   "profiles.label.name": "プロファイル名",
@@ -344,6 +356,7 @@
   "profiles.import_dialog_title": "プロファイルをインポート",
   "profiles.hint.imported": "「{name}」をインポートしました（無効ルール {skipped} 件スキップ）",
   "profiles.hint.op_failed": "操作失敗: {err}",
+
   "overlay.matches_count": "一致 {count}",
   "overlay.room_players": "ルーム {count} 人",
   "overlay.empty_hint": "一致なし・右クリックで設定",
@@ -378,6 +391,7 @@
   "overlay.detail.no_bio": "(プロフィールなし)",
   "overlay.detail.links": "リンク",
   "overlay.reminder_default": "リマインダー",
+
   "search_dialog.default_title": "プレイヤー検索",
   "search_dialog.prompt": "プレイヤー名を入力して Enter で検索",
   "search_dialog.tip": "クリックしてリストに追加",
@@ -386,6 +400,7 @@
   "search_dialog.not_found": "該当するプレイヤーが見つかりません",
   "search_dialog.found": "{count} 件見つかりました（クリックで選択）",
   "search_dialog.failed": "検索失敗：{err}",
+
   "presence.status.join_me": "join me（青・Join Me）",
   "presence.status.active": "active（緑・オンライン）",
   "presence.status.ask_me": "ask me（橙・Ask Me）",
@@ -605,6 +620,7 @@
   "presence.engine.reason_rule_switch": "ルール一致による切替",
   "presence.engine.reason_switch_failed": "切替失敗: {err}",
   "presence.engine.reason_fetch_failed": "現在ステータスの取得に失敗",
+
   "matcher.monitoring": "監視中・インスタンス入室待機…",
   "matcher.radar_off": "レーダー無効",
   "matcher.entering_instance": "新しいインスタンスに入室中…",
@@ -629,6 +645,7 @@
   "matcher.me_failed": "アカウント情報取得失敗: {err}",
   "matcher.mutual_count_failed": "共通フレンド数取得失敗: {err}",
   "matcher.mutual_list_failed": "共通フレンド一覧取得失敗: {err}",
+
   "default_rules.profile_name": "デフォルト",
   "default_rules.radar.twitter": "X(Twitter)リンクあり",
   "default_rules.radar.exclude": "除外",
@@ -649,5 +666,27 @@
   "default_rules.reminder.idle_name": "長時間無言",
   "default_rules.reminder.idle_text": "{idle_min} 分間話していません",
   "default_rules.reminder.alone_name": "ひとりぼっち通知",
-  "default_rules.reminder.alone_text": "ここにはあなただけです・別インスタンスも検討してみて"
+  "default_rules.reminder.alone_text": "ここにはあなただけです・別インスタンスも検討してみて",
+
+  "db_lock.dialog_title": "キャッシュデータベースがロックされています",
+  "db_lock.headline": "キャッシュデータベース（cache.db）が他のアプリにロックされています",
+  "db_lock.body": "ローカルのキャッシュデータベースが他のソフトウェアに占有されています（SQLite ビューア、DB エディタ、または別の VRC Social Assistant プロセスなど）。\n\nフリーズを防ぐため、ディスク書き込みを自動停止しました。占有中のアプリを閉じる（または未保存の変更を確定する）してから「再接続を試す」をクリックするか、一時モードで続行してください。",
+  "db_lock.path_label": "データベースファイル",
+  "db_lock.btn_retry": "再接続を試す",
+  "db_lock.btn_temp_mode": "キャッシュに保存せず続行",
+  "db_lock.btn_open_dir": "ファイルの場所を開く",
+  "db_lock.btn_quit": "終了",
+  "db_lock.retry_still_locked": "まだ他のアプリに占有されています。アプリを閉じるか変更を確定してから再試行してください。",
+  "db_lock.retry_ok": "データベース接続を回復しました！",
+  "db_lock.banner_temp": "⚠ キャッシュDBが占有中のため一時モードで動作中（ディスクには保存されません）",
+  "db_lock.banner_locked": "⚠ キャッシュDBが他のアプリにロックされています（書き込み一時停止中）",
+  "db_lock.banner_still_locked": "⚠ まだロックされています。占有中のアプリを閉じてから再接続してください",
+  "db_lock.banner_btn_retry": "再接続",
+  "db_lock.banner_btn_open": "フォルダを開く",
+  "db_lock.overlay_locked": "キャッシュDBロック中",
+  "db_lock.overlay_temp": "キャッシュDB占有（一時モード）",
+  "db_lock.overlay_recovered": "キャッシュDB接続を回復しました",
+  "db_lock.clear_failed": "キャッシュDBが他のアプリにロックされているため削除できません",
+  "db_lock.console_warn": "[警告] キャッシュデータベースが他のアプリにロックされています: {path}。占有中のアプリを閉じてください（フリーズ防止のため書き込みをスキップします）。",
+  "db_lock.console_recovered": "[状態] キャッシュデータベース接続を回復しました: {path}"
 }

@@ -4,6 +4,7 @@
   "app.migration_error_title": "VRC 소셜 어시스턴트 - 데이터 마이그레이션 실패",
   "app.overlay_title": "VRC 소셜 어시스턴트 (오버레이)",
   "app.lang_tooltip": "인터페이스 언어 전환",
+
   "tab.radar": "레이더",
   "tab.presence": "상태 전환",
   "tab.reminder": "알림",
@@ -17,6 +18,7 @@
   "tab.presence.history": "전환 기록",
   "tab.placeholder.presence": "상태 전환 모듈 초기화 중…",
   "tab.placeholder.reminder": "알림 모듈 초기화 중…",
+
   "common.list_sep": ", ",
   "common.copy": "복사",
   "common.copied": "복사됨",
@@ -51,6 +53,7 @@
   "common.json_files": "JSON 규칙 파일",
   "common.all_files": "모든 파일",
   "common.and_sep": " 및 ",
+
   "rule_type.keyword": "키워드",
   "rule_type.regex": "정규식",
   "rule_type.language": "언어",
@@ -58,12 +61,14 @@
   "rule_type.exclude": "제외",
   "rule_type.mutual_friends": "공통 친구",
   "rule_type.plugin": "플러그인",
+
   "field.bio": "자기소개",
   "field.bioLinks": "링크",
   "field.displayName": "닉네임",
   "field.pronouns": "대명사",
   "field.statusDescription": "상태 메시지",
   "field.tags": "태그",
+
   "rule_editor.add_keyword": "+ 키워드",
   "rule_editor.add_regex": "+ 정규식",
   "rule_editor.add_language": "+ 언어",
@@ -174,6 +179,7 @@
   "rule_editor.summary.mutual_all": "공통 친구 {op}{count}명",
   "rule_editor.summary.lang_none": "언어 미선택",
   "rule_editor.summary.lang_all_prefix": "모두: ",
+
   "status_tab.not_in_instance": "인스턴스에 입장하지 않음",
   "status_tab.instance": "인스턴스 \"{name}\"",
   "status_tab.players": "플레이어 {count}명",
@@ -187,6 +193,7 @@
   "status_tab.col.bio": "자기소개",
   "status_tab.you_suffix": " (나)",
   "status_tab.enc_fmt": "{total}회 ({pub}/{priv})",
+
   "roster.waiting": "대기 중",
   "roster.local": "본인",
   "roster.excluded": "제외됨",
@@ -194,11 +201,13 @@
   "roster.failed": "가져오기 실패",
   "roster.checked": "확인됨",
   "roster.checking": "확인 중",
+
   "rule_pick.total": "총 {count}개",
   "rule_pick.export_title": "레이더 규칙 내보내기: 규칙 선택",
   "rule_pick.export_confirm": "내보내기…",
   "rule_pick.import_title": "레이더 규칙 가져오기: 규칙 선택",
   "rule_pick.import_confirm": "가져오기…",
+
   "settings.key.batch_size": "배치 크기",
   "settings.key.concurrency": "동시 요청 수",
   "settings.key.profile_cache_hours": "프로필 캐시 유효 시간",
@@ -238,6 +247,7 @@
   "settings.radar.imported": "{imported}개 가져옴 (중복 {skipped}개 건너뜀)",
   "settings.radar.llm_cleared": "LLM 캐시를 비웠습니다",
   "settings.radar.profiles_cleared": "프로필 캐시를 비웠습니다",
+
   "settings.general.sec_cookie": "VRChat Cookie (vrchat.com 로그인 후 F12 → Application → Cookies)",
   "settings.general.two_factor": "twoFactorAuth (선택 사항)",
   "settings.general.test_cookie": "Cookie 테스트",
@@ -263,6 +273,7 @@
   "settings.general.open_failed": "열기 실패: {err}",
   "settings.general.backed_up": "{path}에 백업되었습니다",
   "settings.general.backup_failed": "백업 실패: {err}",
+
   "plugins.reload": "🔄 플러그인 새로고침",
   "plugins.toggle": "사용/중지 전환",
   "plugins.open_dev": "📂 개발 폴더 열기",
@@ -297,6 +308,7 @@
   "plugins.builtin.llm.desc": "내장: OpenAI 호환 LLM 기반 프로필 의미 분석.",
   "plugins.builtin.exclude.name": "제외 및 차단 목록 필터",
   "plugins.builtin.exclude.desc": "내장: 본인, 친구, 지정 플레이어를 레이더 결과에서 제외.",
+
   "profiles.create_title": "새 프로필",
   "profiles.default_new_name": "새 프로필",
   "profiles.label.name": "프로필 이름",
@@ -344,6 +356,7 @@
   "profiles.import_dialog_title": "프로필 가져오기",
   "profiles.hint.imported": "\"{name}\" 프로필을 가져왔습니다 (잘못된 규칙 {skipped}개 건너뜀)",
   "profiles.hint.op_failed": "작업 실패: {err}",
+
   "overlay.matches_count": "일치 {count}",
   "overlay.room_players": "방 인원 {count}명",
   "overlay.empty_hint": "일치 없음 · 우클릭으로 설정 열기",
@@ -378,6 +391,7 @@
   "overlay.detail.no_bio": "(자기소개 없음)",
   "overlay.detail.links": "링크",
   "overlay.reminder_default": "알림",
+
   "search_dialog.default_title": "플레이어 검색",
   "search_dialog.prompt": "플레이어 이름을 입력하고 Enter를 누르세요",
   "search_dialog.tip": "결과 행을 클릭하여 추가",
@@ -386,6 +400,7 @@
   "search_dialog.not_found": "일치하는 플레이어가 없습니다",
   "search_dialog.found": "{count}개 결과 찾음 (클릭하여 선택)",
   "search_dialog.failed": "검색 실패: {err}",
+
   "presence.status.join_me": "join me (파랑 · Join Me)",
   "presence.status.active": "active (초록 · 온라인)",
   "presence.status.ask_me": "ask me (주황 · Ask Me)",
@@ -605,6 +620,7 @@
   "presence.engine.reason_rule_switch": "규칙 일치로 전환",
   "presence.engine.reason_switch_failed": "전환 실패: {err}",
   "presence.engine.reason_fetch_failed": "원격 상태 조회 실패",
+
   "matcher.monitoring": "모니터링 중 · 인스턴스 입장 대기…",
   "matcher.radar_off": "레이더 꺼짐",
   "matcher.entering_instance": "새 인스턴스 입장 중, 플레이어 수집…",
@@ -629,6 +645,7 @@
   "matcher.me_failed": "계정 정보 가져오기 실패: {err}",
   "matcher.mutual_count_failed": "공통 친구 수 가져오기 실패: {err}",
   "matcher.mutual_list_failed": "공통 친구 목록 가져오기 실패: {err}",
+
   "default_rules.profile_name": "기본",
   "default_rules.radar.twitter": "X(트위터) 링크 있음",
   "default_rules.radar.exclude": "제외",
@@ -649,5 +666,27 @@
   "default_rules.reminder.idle_name": "오래 침묵함",
   "default_rules.reminder.idle_text": "{idle_min}분 동안 말하지 않았어요",
   "default_rules.reminder.alone_name": "혼자 있는 인스턴스",
-  "default_rules.reminder.alone_text": "여기에 혼자뿐이에요 · 다른 인스턴스로 이동해 보세요"
+  "default_rules.reminder.alone_text": "여기에 혼자뿐이에요 · 다른 인스턴스로 이동해 보세요",
+
+  "db_lock.dialog_title": "캐시 데이터베이스 잠금 감지",
+  "db_lock.headline": "캐시 데이터베이스(cache.db)가 다른 프로그램에 의해 잠겨 있습니다",
+  "db_lock.body": "로컬 캐시 데이터베이스 파일이 다른 프로그램에서 사용 중입니다(예: SQLite 뷰어, DB 편집기 또는 이미 실행 중인 다른 VRC 소셜 어시스턴트).\n\n화면 멈춤을 방지하기 위해 디스크 쓰기를 자동으로 일시 중지했습니다. 파일을 점유 중인 프로그램을 닫거나 변경 사항을 저장한 뒤 「다시 연결」을 클릭하거나, 임시 모드로 계속 실행할 수 있습니다.",
+  "db_lock.path_label": "데이터베이스 파일",
+  "db_lock.btn_retry": "다시 연결",
+  "db_lock.btn_temp_mode": "캐시 저장 없이 계속 실행",
+  "db_lock.btn_open_dir": "파일 위치 열기",
+  "db_lock.btn_quit": "프로그램 종료",
+  "db_lock.retry_still_locked": "아직 다른 프로그램이 파일을 점유 중입니다. 프로그램을 닫거나 변경 사항을 커밋한 뒤 다시 시도해 주세요.",
+  "db_lock.retry_ok": "데이터베이스 연결이 복구되었습니다!",
+  "db_lock.banner_temp": "⚠ 캐시 DB가 점유 중이어서 임시 모드로 실행 중입니다(디스크에 저장되지 않음)",
+  "db_lock.banner_locked": "⚠ 캐시 DB가 다른 프로그램에 의해 잠겨 쓰기가 일시 중지되었습니다",
+  "db_lock.banner_still_locked": "⚠ 아직 잠겨 있습니다. 점유 중인 프로그램을 닫은 뒤 다시 연결해 주세요",
+  "db_lock.banner_btn_retry": "다시 연결",
+  "db_lock.banner_btn_open": "폴더 열기",
+  "db_lock.overlay_locked": "캐시 DB 잠김",
+  "db_lock.overlay_temp": "캐시 DB 잠김(임시 모드)",
+  "db_lock.overlay_recovered": "캐시 DB 연결 복구됨",
+  "db_lock.clear_failed": "캐시 DB가 다른 프로그램에 의해 잠겨 있어 비울 수 없습니다",
+  "db_lock.console_warn": "[경고] 캐시 데이터베이스가 다른 프로그램에 의해 잠겨 있습니다: {path}. 점유 중인 프로그램을 닫아 주세요(멈춤 방지를 위해 쓰기를 건너뜁니다).",
+  "db_lock.console_recovered": "[상태] 캐시 데이터베이스 연결이 복구되었습니다: {path}"
 }

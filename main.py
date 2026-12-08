@@ -71,6 +71,26 @@ def run_console(matcher, presence_engine=None, osc=None):
             print("[提醒] %s" % (event.get("text") or event.get("rule_name") or ""))
 
     matcher.sinks.append(sink)
+    db_lock_state = {"warned_at": 0.0, "was_locked": False}
+
+    def on_db_lock(ev):
+        path = ev.get("path") or ""
+        if ev.get("locked"):
+            now = time.monotonic()
+            if not db_lock_state["was_locked"] or now - db_lock_state["warned_at"] >= 30.0:
+                db_lock_state["was_locked"] = True
+                db_lock_state["warned_at"] = now
+                print(t("db_lock.console_warn", path=path), flush=True)
+        elif db_lock_state["was_locked"]:
+            db_lock_state["was_locked"] = False
+            print(t("db_lock.console_recovered", path=path), flush=True)
+
+    cache_obj = getattr(matcher, "cache", None)
+    if cache_obj is not None and hasattr(cache_obj, "add_lock_listener"):
+        cache_obj.add_lock_listener(on_db_lock)
+        if getattr(cache_obj, "is_locked", False):
+            on_db_lock(cache_obj.get_lock_status())
+
     if presence_engine is not None:
         presence_engine.sinks.append(sink)
         presence_engine.start()
@@ -85,6 +105,8 @@ def run_console(matcher, presence_engine=None, osc=None):
             presence_engine.stop()
         if osc is not None:
             osc.stop()
+        if cache_obj is not None and hasattr(cache_obj, "close"):
+            cache_obj.close()
         print("已退出。")
 
 
@@ -144,6 +166,8 @@ def run_gui(cfg, cache, matcher, demo, presence_engine=None, osc=None):
             presence_engine.stop()
         if osc is not None:
             osc.stop()
+        if cache is not None and hasattr(cache, "close"):
+            cache.close()
 
 
 def main():

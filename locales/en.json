@@ -4,6 +4,7 @@
   "app.migration_error_title": "VRC Social Assistant - Data Migration Failed",
   "app.overlay_title": "VRC Social Assistant (Overlay)",
   "app.lang_tooltip": "Switch interface language",
+
   "tab.radar": "Radar",
   "tab.presence": "Status",
   "tab.reminder": "Reminders",
@@ -17,6 +18,7 @@
   "tab.presence.history": "History",
   "tab.placeholder.presence": "Initializing Status module…",
   "tab.placeholder.reminder": "Initializing Reminders module…",
+
   "common.list_sep": ", ",
   "common.copy": "Copy",
   "common.copied": "Copied",
@@ -51,6 +53,7 @@
   "common.json_files": "JSON rule files",
   "common.all_files": "All files",
   "common.and_sep": " & ",
+
   "rule_type.keyword": "Keyword",
   "rule_type.regex": "Regex",
   "rule_type.language": "Language",
@@ -58,12 +61,14 @@
   "rule_type.exclude": "Exclude",
   "rule_type.mutual_friends": "Mutuals",
   "rule_type.plugin": "Plugin Rule",
+
   "field.bio": "Bio",
   "field.bioLinks": "Links",
   "field.displayName": "Name",
   "field.pronouns": "Pronouns",
   "field.statusDescription": "Status Text",
   "field.tags": "Tags",
+
   "rule_editor.add_keyword": "+ Keyword",
   "rule_editor.add_regex": "+ Regex",
   "rule_editor.add_language": "+ Language",
@@ -174,6 +179,7 @@
   "rule_editor.summary.mutual_all": "Mutuals {op}{count}",
   "rule_editor.summary.lang_none": "No language",
   "rule_editor.summary.lang_all_prefix": "All: ",
+
   "status_tab.not_in_instance": "Not in an instance",
   "status_tab.instance": "Instance \"{name}\"",
   "status_tab.players": "{count} players",
@@ -187,6 +193,7 @@
   "status_tab.col.bio": "Bio",
   "status_tab.you_suffix": " (You)",
   "status_tab.enc_fmt": "{total} ({pub}/{priv})",
+
   "roster.waiting": "Waiting",
   "roster.local": "Local",
   "roster.excluded": "Excluded",
@@ -194,11 +201,13 @@
   "roster.failed": "Failed",
   "roster.checked": "Checked",
   "roster.checking": "Scanning",
+
   "rule_pick.total": "{count} total",
   "rule_pick.export_title": "Export Radar Rules: Select Rules",
   "rule_pick.export_confirm": "Export…",
   "rule_pick.import_title": "Import Radar Rules: Select Rules",
   "rule_pick.import_confirm": "Import…",
+
   "settings.key.batch_size": "Batch Size",
   "settings.key.concurrency": "Concurrency",
   "settings.key.profile_cache_hours": "Profile Cache TTL",
@@ -238,6 +247,7 @@
   "settings.radar.imported": "Imported {imported} rules ({skipped} duplicates skipped)",
   "settings.radar.llm_cleared": "LLM cache cleared",
   "settings.radar.profiles_cleared": "Profile cache cleared",
+
   "settings.general.sec_cookie": "VRChat Cookie (log in at vrchat.com → F12 → Application → Cookies)",
   "settings.general.two_factor": "twoFactorAuth (optional)",
   "settings.general.test_cookie": "Test Cookie",
@@ -263,6 +273,7 @@
   "settings.general.open_failed": "Open failed: {err}",
   "settings.general.backed_up": "Backed up to {path}",
   "settings.general.backup_failed": "Backup failed: {err}",
+
   "plugins.reload": "Reload Plugins",
   "plugins.toggle": "Toggle Enable",
   "plugins.open_dev": "Open Dev Folder",
@@ -297,6 +308,7 @@
   "plugins.builtin.llm.desc": "Built-in: semantic profile evaluation using an OpenAI-compatible LLM.",
   "plugins.builtin.exclude.name": "Exclude & Blocklist Filter",
   "plugins.builtin.exclude.desc": "Built-in: exclude self, friends, or specific players from radar results.",
+
   "profiles.create_title": "New Profile",
   "profiles.default_new_name": "New Profile",
   "profiles.label.name": "Profile Name",
@@ -344,6 +356,7 @@
   "profiles.import_dialog_title": "Import Profile",
   "profiles.hint.imported": "Imported profile \"{name}\" (skipped {skipped} invalid rules)",
   "profiles.hint.op_failed": "Operation failed: {err}",
+
   "overlay.matches_count": "Matches {count}",
   "overlay.room_players": "{count} in room",
   "overlay.empty_hint": "No matches · Right-click for settings",
@@ -378,6 +391,7 @@
   "overlay.detail.no_bio": "(No bio)",
   "overlay.detail.links": "Links",
   "overlay.reminder_default": "Reminder",
+
   "search_dialog.default_title": "Search Player",
   "search_dialog.prompt": "Enter a display name and press Enter",
   "search_dialog.tip": "Click a result row to add",
@@ -386,6 +400,7 @@
   "search_dialog.not_found": "No matching players found",
   "search_dialog.found": "Found {count} result(s) — click to pick",
   "search_dialog.failed": "Search failed: {err}",
+
   "presence.status.join_me": "join me (Blue · Join Me)",
   "presence.status.active": "active (Green · Online)",
   "presence.status.ask_me": "ask me (Orange · Ask Me)",
@@ -605,6 +620,7 @@
   "presence.engine.reason_rule_switch": "Switched by rule",
   "presence.engine.reason_switch_failed": "Switch failed: {err}",
   "presence.engine.reason_fetch_failed": "Failed to read remote status",
+
   "matcher.monitoring": "Monitoring — waiting to join an instance…",
   "matcher.radar_off": "Radar disabled",
   "matcher.entering_instance": "Entering new instance, collecting players…",
@@ -629,6 +645,7 @@
   "matcher.me_failed": "Failed to fetch account info: {err}",
   "matcher.mutual_count_failed": "Failed to fetch mutual count: {err}",
   "matcher.mutual_list_failed": "Failed to fetch mutual friends: {err}",
+
   "default_rules.profile_name": "Default",
   "default_rules.radar.twitter": "Has X (Twitter) Link",
   "default_rules.radar.exclude": "Exclude",
@@ -649,5 +666,27 @@
   "default_rules.reminder.idle_name": "Silent Too Long",
   "default_rules.reminder.idle_text": "Silent for {idle_min} min",
   "default_rules.reminder.alone_name": "Alone in Instance",
-  "default_rules.reminder.alone_text": "You're alone here — consider switching instances"
+  "default_rules.reminder.alone_text": "You're alone here — consider switching instances",
+
+  "db_lock.dialog_title": "Cache Database Locked",
+  "db_lock.headline": "Cache database (cache.db) is locked by another program",
+  "db_lock.body": "The local cache database file is currently locked by another application (such as a SQLite viewer, database editor, or another running instance of VRC Social Assistant).\n\nTo prevent the interface from freezing, disk writes have been paused automatically. Close the program holding the file (or commit its pending changes) and click \"Retry Connection\", or continue in temporary memory mode.",
+  "db_lock.path_label": "Database file",
+  "db_lock.btn_retry": "Retry Connection",
+  "db_lock.btn_temp_mode": "Continue Without Disk Cache",
+  "db_lock.btn_open_dir": "Open File Location",
+  "db_lock.btn_quit": "Quit",
+  "db_lock.retry_still_locked": "Still locked by another program. Please close it or commit changes, then retry.",
+  "db_lock.retry_ok": "Database connection restored!",
+  "db_lock.banner_temp": "⚠ Cache database is locked — running in temporary mode (changes are not saved to disk)",
+  "db_lock.banner_locked": "⚠ Cache database is locked by another program — disk writes paused",
+  "db_lock.banner_still_locked": "⚠ Database is still locked — close the other program and click Retry",
+  "db_lock.banner_btn_retry": "Retry",
+  "db_lock.banner_btn_open": "Open Folder",
+  "db_lock.overlay_locked": "Cache DB locked",
+  "db_lock.overlay_temp": "Cache DB locked (temp mode)",
+  "db_lock.overlay_recovered": "Cache database restored",
+  "db_lock.clear_failed": "Cannot clear cache: database is locked by another program",
+  "db_lock.console_warn": "[Warning] Cache database is locked by another program: {path}. Close the other program; writes will be skipped to avoid freezing.",
+  "db_lock.console_recovered": "[Status] Cache database connection restored: {path}"
 }

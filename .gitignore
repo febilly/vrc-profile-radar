@@ -6,6 +6,8 @@ config.json.corrupt-*
 backups/
 cache.db
 cache.db-journal
+cache.db-wal
+cache.db-shm
 cache/
 
 # ---- Python ----

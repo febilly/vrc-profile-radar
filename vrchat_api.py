@@ -117,6 +117,8 @@ class VRChatAPI:
             "Accept": "application/json",
         }
         self._lock = threading.Lock()
+        self._throttle_lock = threading.Lock()
+        self._local = threading.local()
 
         # 令牌桶（Token Bucket）限流状态
         self._tokens = self.burst
@@ -138,44 +140,69 @@ class VRChatAPI:
             pairs.append("twoFactorAuth=" + self.two_factor_cookie)
         return "; ".join(pairs)
 
+    def wait_for_slot(self, stop_event=None):
+        """串行获取 1 个限流令牌（支持 stop_event 提前中止）。
+
+        供扫描调度线程按优先级顺序预占令牌，随后把网络 I/O 交给工作线程并发执行，
+        既保持管线吞吐，又确保请求严格按优先级顺序发出。
+        """
+        with self._throttle_lock:
+            while True:
+                if stop_event is not None and stop_event.is_set():
+                    return False
+                with self._lock:
+                    now = time.monotonic()
+
+                    # 429 全局冷却保护
+                    if now < self._blocked_until:
+                        sleep_time = self._blocked_until - now
+                    else:
+                        # 补充令牌
+                        elapsed = now - self._last_token_time
+                        self._last_token_time = now
+                        self._tokens = min(self.burst, self._tokens + elapsed * self.requests_per_second)
+
+                        # 尝试消费 1 个令牌
+                        if self._tokens >= 1.0:
+                            self._tokens -= 1.0
+                            return True
+                        # 令牌不足，计算补齐 1 个令牌所需时间
+                        sleep_time = (1.0 - self._tokens) / self.requests_per_second
+
+                if sleep_time > 0:
+                    if stop_event is not None:
+                        if stop_event.wait(min(sleep_time, 0.2)):
+                            return False
+                    else:
+                        time.sleep(sleep_time)
+
     def _throttle(self):
         """标准令牌桶限流算法：
         1. 允许适度突发请求（默认 burst=2.0），空闲后查完资料紧接着查共同好友时可零等待立即发送。
         2. 突发耗尽后平滑受控于 requests_per_second（默认 2 req/s）。
         3. 若触发 429，设置全局 _blocked_until 冷却锁定，避免多线程在此期间再次向 API 施压。
         """
-        while True:
-            with self._lock:
-                now = time.monotonic()
-
-                # 429 全局冷却保护
-                if now < self._blocked_until:
-                    sleep_time = self._blocked_until - now
-                else:
-                    # 补充令牌
-                    elapsed = now - self._last_token_time
-                    self._last_token_time = now
-                    self._tokens = min(self.burst, self._tokens + elapsed * self.requests_per_second)
-
-                    # 尝试消费 1 个令牌
-                    if self._tokens >= 1.0:
-                        self._tokens -= 1.0
-                        return
-                    # 令牌不足，计算补齐 1 个令牌所需时间
-                    sleep_time = (1.0 - self._tokens) / self.requests_per_second
-
-            if sleep_time > 0:
-                time.sleep(sleep_time)
+        self.wait_for_slot()
 
     def _request(self, path, method="GET", json_body=None):
         method = (method or "GET").upper()
         url = BASE_URL + path
         last_error = None
         for attempt in range(3):
-            self._throttle()
+            if attempt == 0 and getattr(self._local, "skip_next_throttle", False):
+                self._local.skip_next_throttle = False
+            else:
+                self._throttle()
             t0 = time.perf_counter()
             try:
                 headers = {**self._headers, "Cookie": self._cookie_header()}
+                on_dispatch = getattr(self._local, "on_dispatch", None)
+                if on_dispatch is not None:
+                    self._local.on_dispatch = None
+                    try:
+                        on_dispatch()
+                    except Exception:
+                        pass
                 if method == "GET":
                     resp = requests.get(url, headers=headers, timeout=self.timeout)
                 else:

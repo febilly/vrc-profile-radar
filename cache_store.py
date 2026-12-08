@@ -1,10 +1,11 @@
 """SQLite 本地缓存，三套互相独立：
 
-1. 玩家简介缓存（profiles）：按"获取时间"绝对过期（默认 4 小时，可在设置里调），
-   过期后重新调用 VRChat API 拉取资料。
+1. 玩家简介缓存（profiles）：按"获取时间"判断有效期（默认 4 小时，可在设置里调）；
+   过期后不会从数据库自动清除，仅在下一次使用时发现过期再调用 VRChat API 拉取并更新。
 2. LLM 结果缓存（llm_results）：把"某段简介 + 某条规则"交给大模型得到的结果存下来，
    只要简介和规则没变就一直复用（不重复花钱）；按数量上限（默认 10000 条）淘汰最久未用的。
-3. 共同好友数缓存（mutual_counts）：按 (Cookie 账号, 目标玩家) 存共同好友数量，绝对过期。
+3. 共同好友缓存（mutual_counts / mutual_friends）：按 (Cookie 账号, 目标玩家) 存共同好友数量与列表，
+   同样按获取时间判断有效期，过期后保留在库中，下次使用时发现过期再更新。
 """
 import json
 import sqlite3
@@ -52,7 +53,8 @@ class CacheStore:
             return None, 0.0
 
     def put_profile(self, user_id, profile, max_age_seconds=None):
-        """写入资料；给 max_age_seconds 时顺手清掉已超过该时长的旧资料。"""
+        """写入或更新资料；保留已过期的其他记录不自动清除，待下次使用时按需更新。"""
+        del max_age_seconds  # 兼容旧调用签名：不再自动删除过期记录
         data = json.dumps(profile, ensure_ascii=False)
         with self._lock:
             self._conn.execute(
@@ -60,11 +62,6 @@ class CacheStore:
                 "ON CONFLICT(user_id) DO UPDATE SET data = excluded.data, fetched_at = excluded.fetched_at",
                 (user_id, data, time.time()),
             )
-            if max_age_seconds is not None and max_age_seconds > 0:
-                self._conn.execute(
-                    "DELETE FROM profiles WHERE fetched_at < ?",
-                    (time.time() - max_age_seconds,),
-                )
             self._conn.commit()
 
     # ---- LLM 结果缓存（按数量上限 + LRU 淘汰） ----

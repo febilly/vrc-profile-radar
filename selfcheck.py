@@ -231,20 +231,22 @@ def test_cache():
         store.clear_llm()
         check("LLM缓存清空", store.get_llm("k1") is None)
 
-        # 简介缓存：按获取时间绝对过期（读取不续期），写入时清理过期条目
+        # 简介缓存：按获取时间判断有效期（读取不续期），过期后不从 DB 自动清除
         import time as _time
         store = CacheStore(os.path.join(tmpdir, "t2.db"))
         store.put_profile("usr_a", {"displayName": "A"}, max_age_seconds=3600)
         _, ts1 = store.get_profile("usr_a")
         _, ts2 = store.get_profile("usr_a")
         check("简介缓存读取不续期", ts1 == ts2)
+        expired_ts = _time.time() - 7200
         store._conn.execute(
             "UPDATE profiles SET fetched_at = ? WHERE user_id = 'usr_a'",
-            (_time.time() - 7200,),
+            (expired_ts,),
         )
         store._conn.commit()
         store.put_profile("usr_b", {"displayName": "B"}, max_age_seconds=3600)
-        check("过期简介被清理", store.get_profile("usr_a")[0] is None)
+        a_prof, a_ts = store.get_profile("usr_a")
+        check("过期简介保留在DB不被自动清除", a_prof == {"displayName": "A"} and abs(a_ts - expired_ts) < 1.0)
         check("未过期的简介保留", store.get_profile("usr_b")[0] is not None)
 
         # LLM 结果缓存：按数量上限 LRU（命中即续期）
@@ -2221,6 +2223,224 @@ def test_presence_ui_overlay_and_demo():
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def test_cache_retention_and_fetch_priority():
+    print("== 过期缓存保留与拉取优先级（先缺失、再按老到新、未过期跳过） ==")
+    from unittest.mock import patch
+    from matcher import MUTUAL_TTL
+    from vrchat_api import VRChatAPI, VRChatAPIError
+
+    tmpdir = tempfile.mkdtemp()
+    try:
+        cfg = config_mod.Config(os.path.join(tmpdir, "config.json"))
+        cfg.set(4, "api", "profile_cache_hours")
+        cfg.set([
+            {"id": "kw", "name": "日语", "type": "keyword", "keywords": ["日语"], "mode": "any", "enabled": True},
+        ], "rules")
+        cache = CacheStore(os.path.join(tmpdir, "cache.db"))
+
+        now = time.time()
+        # 1. 预置 DB：1 个不在当前房间的过期记录、1 个未过期记录、3 个不同新旧程度的过期记录
+        def _seed_profile(uid, name, bio, fetched_at):
+            cache.put_profile(uid, {"displayName": name, "bio": bio, "bioLinks": []})
+            cache._conn.execute("UPDATE profiles SET fetched_at = ? WHERE user_id = ?", (fetched_at, uid))
+            cache._conn.commit()
+
+        _seed_profile("usr_unrelated", "Unrelated", "旧资料", now - 3600 * 24)
+        _seed_profile("usr_fresh", "Fresh", "日语未过期", now - 3600 * 1)
+        _seed_profile("usr_exp_mid", "ExpMid", "日语旧", now - 3600 * 10)
+        _seed_profile("usr_exp_new", "ExpNew", "普通旧", now - 3600 * 5)
+        _seed_profile("usr_exp_old", "ExpOld", "普通最老", now - 3600 * 20)
+
+        profile_calls = []
+
+        class OrderAPI:
+            configured = True
+
+            def get_profile(self, uid):
+                profile_calls.append(uid)
+                bios = {
+                    "usr_miss_1": "新来的日语玩家",
+                    "usr_miss_2": "新来的普通玩家",
+                    "usr_exp_old": "更新后的日语简介",
+                    "usr_exp_mid": "更新后不再提关键词",
+                    "usr_exp_new": "更新后的普通简介",
+                    "usr_fresh": "不应被调用",
+                }
+                return {"id": uid, "displayName": uid, "bio": bios.get(uid, ""), "bioLinks": []}
+
+        matcher = Matcher(cfg, cache, api=OrderAPI())
+        # 故意打乱进房顺序：未过期、过期(新)、缺失1、过期(中)、过期(老)、缺失2
+        for uid in ("usr_fresh", "usr_exp_new", "usr_miss_1", "usr_exp_mid", "usr_exp_old", "usr_miss_2"):
+            matcher._players[uid] = {"name": uid, "user_id": uid}
+        matcher.run_scan()
+
+        expected_order = ["usr_miss_1", "usr_miss_2", "usr_exp_old", "usr_exp_mid", "usr_exp_new"]
+        check("简介拉取顺序：先缺失、再按老到新、未过期不重复拉取",
+              profile_calls == expected_order, repr(profile_calls))
+        check("未过期的玩家未触发API拉取", "usr_fresh" not in profile_calls)
+
+        # 验证 DB 中不在当前房间的过期记录依然完整保留，未被自动清除
+        unrel_prof, unrel_ts = cache.get_profile("usr_unrelated")
+        check("其他不在房间里的过期记录不被自动清除",
+              unrel_prof is not None and unrel_prof.get("bio") == "旧资料"
+              and abs(unrel_ts - (now - 3600 * 24)) < 2.0,
+              repr((unrel_prof, unrel_ts)))
+
+        # 验证被使用的过期记录已更新到 DB 且匹配结果同步更新
+        old_prof, old_ts = cache.get_profile("usr_exp_old")
+        check("使用到的过期记录已更新内容与时间戳",
+              old_prof and old_prof.get("bio") == "更新后的日语简介" and old_ts >= now - 1.0)
+        with matcher._lock:
+            matched_uids = set(matcher._matches.keys())
+        check("更新后的匹配结果准确（Fresh/Miss1/ExpOld命中，ExpMid取消命中）",
+              matched_uids == {"usr_fresh", "usr_miss_1", "usr_exp_old"}, repr(matched_uids))
+
+        # 2. 留在同一房间超过有效期后再次扫描：能识别内存缓存过期并重新更新
+        profile_calls.clear()
+        past_ts = time.time() - 3600 * 6
+        cache._conn.execute("UPDATE profiles SET fetched_at = ? WHERE user_id = 'usr_fresh'", (past_ts,))
+        cache._conn.commit()
+        with matcher._lock:
+            matcher._profiles["usr_fresh"]["_fetched_at"] = past_ts
+        matcher.run_scan()
+        check("同房间内存资料过期后下次扫描自动更新",
+              profile_calls == ["usr_fresh"], repr(profile_calls))
+
+        # 3. API 拉取过期记录失败时：保留 DB 旧记录与旧时间戳，下次仍会重试更新
+        fail_ts = time.time() - 3600 * 12
+        _seed_profile("usr_fail", "FailUser", "日语旧缓存", fail_ts)
+
+        class FailAPI:
+            configured = True
+
+            def get_profile(self, uid):
+                raise VRChatAPIError("模拟网络超时", status=503)
+
+        matcher_fail = Matcher(cfg, cache, api=FailAPI())
+        matcher_fail._players["usr_fail"] = {"name": "FailUser", "user_id": "usr_fail"}
+        matcher_fail.run_scan()
+        fp, fts = cache.get_profile("usr_fail")
+        check("过期记录更新失败时保留原DB记录和旧时间",
+              fp and fp.get("bio") == "日语旧缓存" and abs(fts - fail_ts) < 2.0, repr((fp, fts)))
+        check("过期记录更新失败时仍退回旧缓存用于匹配",
+              "usr_fail" in matcher_fail._matches)
+
+        # 4. 混合规则（profile + mutual_count + mutual_friends）统一按缺失优先、过期老到新排序
+        cfg2 = config_mod.Config(os.path.join(tmpdir, "config2.json"))
+        cfg2.set(4, "api", "profile_cache_hours")
+        cfg2.set([
+            {"id": "kw", "name": "日语", "type": "keyword", "keywords": ["日语"], "enabled": True},
+            {"id": "mc", "name": "共友({count})", "type": "mutual_friends",
+             "operator": ">=", "count": 1, "limit_users": False, "enabled": True},
+            {"id": "mf", "name": "指定共友({count})", "type": "mutual_friends",
+             "operator": ">=", "count": 1, "limit_users": True,
+             "users": [{"user_id": "usr_f1", "name": "F1"}], "enabled": True},
+        ], "rules")
+        cache2 = CacheStore(os.path.join(tmpdir, "cache2.db"))
+        now2 = time.time()
+        me = "usr_me"
+
+        # u1: profile 未过期, mutual_count 缺失, mutual_friends 过期(40h前)
+        cache2.put_profile("u1", {"displayName": "U1", "bio": "ok", "bioLinks": []})
+        cache2._conn.execute("UPDATE profiles SET fetched_at = ? WHERE user_id = 'u1'", (now2 - 1000,))
+        cache2.put_mutual_friends(me, "u1", [])
+        cache2._conn.execute("UPDATE mutual_friends SET fetched_at = ? WHERE me = ? AND user_id = 'u1'",
+                             (now2 - MUTUAL_TTL - 3600 * 16, me))
+        # u2: profile 过期(10h前), mutual_count 过期(60h前, 最老!), mutual_friends 未过期
+        cache2.put_profile("u2", {"displayName": "U2", "bio": "ok", "bioLinks": []})
+        cache2._conn.execute("UPDATE profiles SET fetched_at = ? WHERE user_id = 'u2'", (now2 - 3600 * 10,))
+        cache2.put_mutual_count(me, "u2", 0)
+        cache2._conn.execute("UPDATE mutual_counts SET fetched_at = ? WHERE me = ? AND user_id = 'u2'",
+                             (now2 - MUTUAL_TTL - 3600 * 36, me))
+        cache2.put_mutual_friends(me, "u2", [{"id": "usr_f1", "displayName": "F1"}])
+        cache2._conn.execute("UPDATE mutual_friends SET fetched_at = ? WHERE me = ? AND user_id = 'u2'",
+                             (now2 - 1000, me))
+        # u3: profile 缺失, mutual_count 未过期, mutual_friends 缺失
+        cache2.put_mutual_count(me, "u3", 3)
+        cache2._conn.execute("UPDATE mutual_counts SET fetched_at = ? WHERE me = ? AND user_id = 'u3'",
+                             (now2 - 1000, me))
+        cache2._conn.commit()
+
+        mixed_calls = []
+
+        class MixedAPI:
+            configured = True
+
+            def get_me(self):
+                return {"id": me}
+
+            def get_profile(self, uid):
+                mixed_calls.append(("profile", uid))
+                return {"id": uid, "displayName": uid, "bio": "日语", "bioLinks": []}
+
+            def get_mutual_counts(self, uid):
+                mixed_calls.append(("mutual_count", uid))
+                return {"friends": 2}
+
+            def get_mutual_friends(self, uid):
+                mixed_calls.append(("mutual_friends", uid))
+                return [{"id": "usr_f1", "displayName": "F1"}]
+
+        matcher2 = Matcher(cfg2, cache2, api=MixedAPI())
+        for uid in ("u1", "u2", "u3"):
+            matcher2._players[uid] = {"name": uid, "user_id": uid}
+        matcher2.run_scan()
+
+        expected_mixed = [
+            # 缺失项全部优先（profile -> mutual_count -> mutual_friends）
+            ("profile", "u3"),
+            ("mutual_count", "u1"),
+            ("mutual_friends", "u3"),
+            # 过期项按 fetched_at 由老到新：u2.mutual_count(60h) -> u1.mutual_friends(40h) -> u2.profile(10h)
+            ("mutual_count", "u2"),
+            ("mutual_friends", "u1"),
+            ("profile", "u2"),
+        ]
+        check("混合信息（简介+共同好友）严格先缺失再按老到新，未过期跳过",
+              mixed_calls == expected_mixed, repr(mixed_calls))
+
+        # 5. 真实 VRChatAPI（带令牌桶并发管线）下同样严格按优先级发出请求
+        cache3 = CacheStore(os.path.join(tmpdir, "cache3.db"))
+        now3 = time.time()
+        cache3.put_profile("p_fresh", {"displayName": "PF", "bio": "", "bioLinks": []})
+        cache3._conn.execute("UPDATE profiles SET fetched_at = ? WHERE user_id = 'p_fresh'", (now3 - 600,))
+        cache3.put_profile("p_exp_newer", {"displayName": "PN", "bio": "", "bioLinks": []})
+        cache3._conn.execute("UPDATE profiles SET fetched_at = ? WHERE user_id = 'p_exp_newer'", (now3 - 3600 * 6,))
+        cache3.put_profile("p_exp_older", {"displayName": "PO", "bio": "", "bioLinks": []})
+        cache3._conn.execute("UPDATE profiles SET fetched_at = ? WHERE user_id = 'p_exp_older'", (now3 - 3600 * 18,))
+        cache3._conn.commit()
+
+        real_api = VRChatAPI("fake_auth_cookie", requests_per_second=50.0, burst=2.0)
+        http_order = []
+
+        class _FakeResp:
+            def __init__(self, uid):
+                self.status_code = 200
+                self._uid = uid
+                self.headers = {}
+
+            def json(self):
+                return {"id": self._uid, "displayName": self._uid, "bio": "ok", "bioLinks": []}
+
+        def _fake_get(url, headers=None, timeout=None):
+            uid = url.rsplit("/", 1)[-1]
+            http_order.append(uid)
+            time.sleep(0.02)
+            return _FakeResp(uid)
+
+        matcher3 = Matcher(cfg, cache3, api=real_api)
+        for uid in ("p_fresh", "p_exp_newer", "p_miss", "p_exp_older"):
+            matcher3._players[uid] = {"name": uid, "user_id": uid}
+        with patch("vrchat_api.requests.get", side_effect=_fake_get):
+            matcher3.run_scan()
+        matcher3.stop()
+
+        check("真实VRChatAPI管线并发下请求严格保序（缺失 -> 最老 -> 较新，跳过未过期）",
+              http_order == ["p_miss", "p_exp_older", "p_exp_newer"], repr(http_order))
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def run():
     print("开始自检（不联网、不依赖 VRChat）\n")
     test_log_parsing()
@@ -2229,6 +2449,7 @@ def run():
     test_rules()
     test_exclude_mutual_rules()
     test_cache()
+    test_cache_retention_and_fetch_priority()
     test_extract_json()
     test_config_backup()
     test_data_dir_properties()

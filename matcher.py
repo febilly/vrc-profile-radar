@@ -11,7 +11,7 @@ import os
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
@@ -25,6 +25,11 @@ from vrchat_api import VRChatAPIError
 
 FRIENDS_TTL = 900       # 好友列表刷新间隔（秒）
 MUTUAL_TTL = 86400      # 共同好友数缓存时长（秒）
+_FETCH_KIND_ORDER = {
+    "profile": 0,
+    "mutual_count": 1,
+    "mutual_friends": 2,
+}
 
 
 def parse_mutual_count(data):
@@ -114,6 +119,7 @@ class Matcher:
         self._scanning = False
         self._fetching_uid = None
         self._fetching_uids = set()
+        self._fetching_counts = {}
         self.last_scan_time = 0.0
         self._local_uid = ""
         self._local_name = ""
@@ -357,103 +363,265 @@ class Matcher:
                             del self._matches[uid]
             self._refresh_exclude_names(snapshot)
 
-            # ---- 阶段 1：优先利用已有信息（内存缓存/本地SQLite缓存/已知昵称）立即进行初筛匹配并推送 ----
+            # ---- 阶段 1：优先利用已有信息（内存缓存/本地SQLite缓存/已知昵称）立即进行初筛匹配并推送，
+            #             同时收集本轮真正需要通过 API 拉取的任务（未过期的跳过，缺失优先，过期按老到新） ----
             mutual_rules = self._enabled_rules(MUTUAL)
             me = self._get_me_uid() if mutual_rules else ""
+            need_mutual_count = bool(me and any(not getattr(r, "limit_users", False) for r in mutual_rules))
+            need_mutual_friends = bool(me and any(getattr(r, "limit_users", False) for r in mutual_rules))
 
-            for player in snapshot:
-                uid = player.get("user_id")
-                if not uid or uid in excluded:
-                    continue
-                # 先看是否已有缓存资料
-                cached_profile = None
+            valid_targets = [p for p in snapshot if p.get("user_id") and p["user_id"] not in excluded]
+            skipped = len(snapshot) - len(valid_targets)
+
+            now = time.time()
+            profile_ttl = self.profile_cache_hours * 3600
+            fetch_tasks = []  # (priority_key, kind, player)
+
+            for idx, player in enumerate(valid_targets):
+                uid = player["user_id"]
+                fresh_profile = None
+                stale_profile = None
+                stale_fetched_at = 0.0
+
                 with self._lock:
-                    if uid in self._profiles:
-                        cached_profile = self._profiles[uid]
-                if not cached_profile:
-                    cached_data, fetched_at = self.cache.get_profile(uid)
-                    if cached_data and time.time() - fetched_at < self.profile_cache_hours * 3600:
-                        cached_profile = cached_data
+                    mem = self._profiles.get(uid)
+                if mem is not None:
+                    mem_ts = mem.get("_fetched_at")
+                    if mem_ts is None or (now - mem_ts < profile_ttl):
+                        fresh_profile = mem
+                    else:
+                        # 内存里的资料已超过有效期：移出 _profiles，待阶段 2 刷新
                         with self._lock:
-                            self._profiles[uid] = cached_profile
+                            if self._profiles.get(uid) is mem:
+                                self._profiles.pop(uid, None)
+                        stale_profile = mem
+                        stale_fetched_at = mem_ts
 
-                if cached_profile:
-                    self._apply_local_rules(uid, cached_profile)
-                    self._apply_plugin_rules(uid, cached_profile)
-                elif player.get("name"):
-                    # 尚未拉取到完整资料时，先用已知的名字与用户基础信息匹配
-                    temp_profile = {"displayName": player["name"], "bio": "", "bioLinks": []}
-                    self._apply_local_rules(uid, temp_profile)
-                    self._apply_plugin_rules(uid, temp_profile)
+                if fresh_profile is None:
+                    cached_data, fetched_at = self.cache.get_profile(uid)
+                    if cached_data:
+                        cached_copy = dict(cached_data)
+                        cached_copy["_fetched_at"] = fetched_at
+                        if now - fetched_at < profile_ttl:
+                            fresh_profile = cached_copy
+                            with self._lock:
+                                self._profiles[uid] = fresh_profile
+                        else:
+                            stale_profile = cached_copy
+                            stale_fetched_at = fetched_at
+
+                if fresh_profile is not None:
+                    self._apply_local_rules(uid, fresh_profile)
+                    self._apply_plugin_rules(uid, fresh_profile)
+                elif stale_profile is not None:
+                    # 过期资料保留在 DB 中：先用旧资料做初筛展示，同时按 fetched_at 由老到新排入刷新队列
+                    self._apply_local_rules(uid, stale_profile)
+                    self._apply_plugin_rules(uid, stale_profile)
+                    fetch_tasks.append((
+                        (1, stale_fetched_at, _FETCH_KIND_ORDER["profile"], idx),
+                        "profile",
+                        player,
+                    ))
+                else:
+                    # 缺失资料：先用已知昵称初筛，同时以最高优先级（tier=0）排入获取队列
+                    if player.get("name"):
+                        temp_profile = {"displayName": player["name"], "bio": "", "bioLinks": []}
+                        self._apply_local_rules(uid, temp_profile)
+                        self._apply_plugin_rules(uid, temp_profile)
+                    fetch_tasks.append((
+                        (0, 0.0, _FETCH_KIND_ORDER["profile"], idx),
+                        "profile",
+                        player,
+                    ))
 
                 if mutual_rules and me:
-                    self._apply_mutual_rules_for_player(player, excluded, mutual_rules, me, cached_only=True)
+                    self._apply_mutual_rules_for_player(
+                        player, excluded, mutual_rules, me, cached_only=True, allow_stale=True
+                    )
+                    if need_mutual_count:
+                        cnt, cnt_ts = self.cache.get_mutual_count(me, uid)
+                        if cnt is None:
+                            fetch_tasks.append((
+                                (0, 0.0, _FETCH_KIND_ORDER["mutual_count"], idx),
+                                "mutual_count",
+                                player,
+                            ))
+                        elif now - cnt_ts >= MUTUAL_TTL:
+                            fetch_tasks.append((
+                                (1, cnt_ts, _FETCH_KIND_ORDER["mutual_count"], idx),
+                                "mutual_count",
+                                player,
+                            ))
+                    if need_mutual_friends:
+                        flist, flist_ts = self.cache.get_mutual_friends(me, uid)
+                        if flist is None:
+                            fetch_tasks.append((
+                                (0, 0.0, _FETCH_KIND_ORDER["mutual_friends"], idx),
+                                "mutual_friends",
+                                player,
+                            ))
+                        elif now - flist_ts >= MUTUAL_TTL:
+                            fetch_tasks.append((
+                                (1, flist_ts, _FETCH_KIND_ORDER["mutual_friends"], idx),
+                                "mutual_friends",
+                                player,
+                            ))
 
             # 初筛完成后立刻通知悬浮窗刷新（零等待，缓存数据毫秒级展示）
             self._emit_matches()
             self._request_avatars()
 
-            # ---- 阶段 2：并发拉取最新资料并实时匹配更新（受 api._throttle 严格控速，消除单连接网络延迟阻塞） ----
-            valid_targets = [p for p in snapshot if p.get("user_id") and p["user_id"] not in excluded]
-            skipped = len(snapshot) - len(valid_targets)
-            total_targets = len(valid_targets)
+            # ---- 阶段 2：按优先级顺序拉取缺失/过期信息（先缺失，再按老到新；未过期的不重复拉取） ----
+            fetch_tasks.sort(key=lambda item: item[0])
+            total_tasks = len(fetch_tasks)
 
             fetched, failed = 0, 0
             with self._lock:
                 self._failed_uids = set()
 
-            if valid_targets:
-                def _fetch_worker(player):
-                    if self._stop.is_set():
-                        return None, False
-                    uid = player["user_id"]
-                    with self._lock:
-                        self._fetching_uids.add(uid)
-                    success = False
-                    try:
-                        profile = self._get_profile(uid)
-                        if self._stop.is_set():
-                            return uid, False
+            if fetch_tasks:
+                auth_failed = threading.Event()
+                progress_lock = threading.Lock()
 
-                        if profile is None:
-                            with self._lock:
-                                self._failed_uids.add(uid)
-                        else:
-                            with self._lock:
-                                self._profiles[uid] = profile
-                            self._apply_local_rules(uid, profile)
-                            self._apply_plugin_rules(uid, profile)
-                            success = True
-
-                        if mutual_rules and me and not self._stop.is_set():
-                            self._apply_mutual_rules_for_player(player, excluded, mutual_rules, me, cached_only=False)
-
-                        return uid, success
-                    finally:
-                        with self._lock:
-                            self._fetching_uids.discard(uid)
-
-                pool = self._get_scan_pool()
-                futures = [pool.submit(_fetch_worker, p) for p in valid_targets]
-                for fut in as_completed(futures):
-                    if self._stop.is_set():
-                        break
-                    try:
-                        uid, succ = fut.result()
+                def _on_task_finished(succ):
+                    nonlocal fetched, failed
+                    with progress_lock:
                         if succ:
                             fetched += 1
                         else:
                             failed += 1
-                    except Exception:
-                        failed += 1
-
-                    total_done = fetched + failed
-                    if total_done % 5 == 0 or total_done == total_targets:
-                        self._status("拉取资料中… %d/%d" % (total_done, total_targets))
-
-                    # 关键：每拉取并匹配完一位玩家，立即推送更新到界面，无需等待全部玩家完成
+                        total_done = fetched + failed
+                    if total_done % 5 == 0 or total_done == total_tasks:
+                        self._status("拉取资料中… %d/%d" % (total_done, total_tasks))
+                    # 每完成一项即实时推送更新到界面
                     self._emit_matches()
                     self._request_avatars()
+
+                def _run_one_task(kind, player, pre_throttled=False, started_event=None):
+                    uid = player["user_id"]
+                    if self._stop.is_set() or auth_failed.is_set():
+                        if started_event is not None:
+                            started_event.set()
+                        return uid, kind, False
+                    with self._lock:
+                        self._fetching_counts[uid] = self._fetching_counts.get(uid, 0) + 1
+                        self._fetching_uids.add(uid)
+                    success = False
+                    api_local = getattr(self.api, "_local", None) if pre_throttled else None
+                    try:
+                        if api_local is not None:
+                            api_local.skip_next_throttle = True
+                            if started_event is not None:
+                                api_local.on_dispatch = started_event.set
+                        if kind == "profile":
+                            profile = self._get_profile(uid)
+                            if self._stop.is_set():
+                                return uid, kind, False
+                            if profile is None:
+                                with self._lock:
+                                    self._failed_uids.add(uid)
+                            else:
+                                with self._lock:
+                                    self._profiles[uid] = profile
+                                self._apply_local_rules(uid, profile)
+                                self._apply_plugin_rules(uid, profile)
+                                success = True
+                        elif kind == "mutual_count":
+                            count = self._get_mutual_count(me, uid)
+                            if self._stop.is_set():
+                                return uid, kind, False
+                            if count is not None:
+                                self._apply_mutual_rules_for_player(
+                                    player, excluded, mutual_rules, me,
+                                    cached_only=True, allow_stale=True,
+                                )
+                                success = True
+                        elif kind == "mutual_friends":
+                            friends = self._get_mutual_friends_list(me, uid)
+                            if self._stop.is_set():
+                                return uid, kind, False
+                            if friends is not None:
+                                self._apply_mutual_rules_for_player(
+                                    player, excluded, mutual_rules, me,
+                                    cached_only=True, allow_stale=True,
+                                )
+                                success = True
+                        return uid, kind, success
+                    except VRChatAPIError as exc:
+                        if exc.status == 401:
+                            auth_failed.set()
+                        return uid, kind, False
+                    finally:
+                        if api_local is not None:
+                            api_local.skip_next_throttle = False
+                            api_local.on_dispatch = None
+                        if started_event is not None:
+                            started_event.set()
+                        with self._lock:
+                            cnt = self._fetching_counts.get(uid, 1) - 1
+                            if cnt <= 0:
+                                self._fetching_counts.pop(uid, None)
+                                self._fetching_uids.discard(uid)
+                            else:
+                                self._fetching_counts[uid] = cnt
+
+                if has_api and callable(getattr(self.api, "wait_for_slot", None)):
+                    # 真实 VRChatAPI：主扫描线程按严格优先级预占限流令牌，工作线程池并发执行网络 I/O
+                    pool = self._get_scan_pool()
+                    in_flight = threading.Semaphore(8)
+                    futures = []
+
+                    def _pooled_worker(kind, player, started_event):
+                        try:
+                            _uid, _kind, succ = _run_one_task(
+                                kind, player, pre_throttled=True, started_event=started_event
+                            )
+                            if not self._stop.is_set():
+                                _on_task_finished(succ)
+                            return succ
+                        except Exception:
+                            if not self._stop.is_set():
+                                _on_task_finished(False)
+                            return False
+                        finally:
+                            in_flight.release()
+
+                    for _prio, kind, player in fetch_tasks:
+                        if self._stop.is_set() or auth_failed.is_set():
+                            break
+                        in_flight.acquire()
+                        if self._stop.is_set() or auth_failed.is_set():
+                            in_flight.release()
+                            break
+                        if not self.api.wait_for_slot(stop_event=self._stop):
+                            in_flight.release()
+                            break
+                        if self._stop.is_set() or auth_failed.is_set():
+                            in_flight.release()
+                            break
+                        started_event = threading.Event()
+                        fut = pool.submit(_pooled_worker, kind, player, started_event)
+                        futures.append(fut)
+                        started_event.wait(timeout=0.5)
+
+                    for fut in futures:
+                        if self._stop.is_set():
+                            break
+                        try:
+                            fut.result()
+                        except Exception:
+                            pass
+                else:
+                    # 演示/模拟 API（无限流槽）：按优先级顺序逐项执行，确保调用顺序严格确定
+                    for _prio, kind, player in fetch_tasks:
+                        if self._stop.is_set() or auth_failed.is_set():
+                            break
+                        try:
+                            _uid, _kind, succ = _run_one_task(kind, player, pre_throttled=False)
+                        except Exception:
+                            succ = False
+                        if not self._stop.is_set():
+                            _on_task_finished(succ)
 
             # ---- 阶段 3：LLM 大模型规则批量计算 ----
             self._run_llm_rules()
@@ -470,18 +638,29 @@ class Matcher:
             self._fetching_uid = None
             with self._lock:
                 self._fetching_uids.clear()
+                self._fetching_counts.clear()
             self.last_scan_time = time.time()
 
     def _get_profile(self, uid):
-        with self._lock:
-            if uid in self._profiles:
-                return self._profiles[uid]
-        cached, fetched_at = self.cache.get_profile(uid)
         now = time.time()
-        if cached and now - fetched_at < self.profile_cache_hours * 3600:
-            return cached  # 简介缓存按时间过期（默认 4 小时），期内直接复用
+        ttl = self.profile_cache_hours * 3600
+        with self._lock:
+            mem = self._profiles.get(uid)
+        if mem is not None:
+            mem_ts = mem.get("_fetched_at")
+            if mem_ts is None or now - mem_ts < ttl:
+                return mem
+        cached, fetched_at = self.cache.get_profile(uid)
+        if cached and now - fetched_at < ttl:
+            cached_copy = dict(cached)
+            cached_copy["_fetched_at"] = fetched_at
+            return cached_copy  # 简介缓存按时间过期（默认 4 小时），期内直接复用
         if not self.api or not self.api.configured:
-            return cached
+            if cached:
+                cached_copy = dict(cached)
+                cached_copy["_fetched_at"] = fetched_at
+                return cached_copy
+            return None
         try:
             full = self.api.get_profile(uid)
         except VRChatAPIError as exc:
@@ -489,23 +668,24 @@ class Matcher:
                 self._status("Cookie 无效或已过期，请在设置里重新获取", level="error")
                 raise
             self._status("获取 %s 失败: %s" % (uid, exc), level="warn")
-            return cached  # API 失败时退回过期缓存也比没有强
+            if cached:
+                cached_copy = dict(cached)
+                cached_copy["_fetched_at"] = fetched_at
+                return cached_copy  # API 失败时退回过期缓存也比没有强
+            return None
         profile = slim_profile(full)
         profile["_fetched_at"] = time.time()
-        self.cache.put_profile(uid, profile, max_age_seconds=self.profile_cache_hours * 3600)
+        self.cache.put_profile(uid, profile)
         return profile
 
     def _apply_local_rules(self, uid, profile):
         """跑所有本地规则并更新该用户的匹配结果。"""
-        with self._lock:
-            entry = self._matches.get(uid) or self._new_entry(uid, profile)
-            if profile and (not entry.get("profile", {}).get("avatar") or profile.get("avatar")):
-                entry["profile"] = profile
-            if profile.get("displayName"):
-                entry["name"] = profile["displayName"]
-            old_rules = list(entry.get("rules", []))
+        enabled_rules = self._enabled_rules()
+        enabled_rules_map = {r.id: r for r in enabled_rules}
         hit_rules = []
-        for rule in self._enabled_rules(KEYWORD, REGEX):
+        for rule in enabled_rules:
+            if rule.type not in (KEYWORD, REGEX):
+                continue
             hits = rules_mod.match_local(rule, profile)
             if hits:
                 shown = rules_mod.display_hits(rule, profile)
@@ -516,16 +696,22 @@ class Matcher:
                     "label": rules_mod.chip_label(rule, hits=shown),
                     "action": {"type": "detail"},
                 })
-        enabled_rules_map = {r.id: r for r in self._enabled_rules()}
-        preserved = []
-        for r in old_rules:
-            if r.get("type") not in (KEYWORD, REGEX):
-                rid = r.get("id")
-                if r.get("type") == "plugin" or r.get("plugin_id") or rid in enabled_rules_map:
-                    if rid in enabled_rules_map:
-                        _refresh_hit_display(r, enabled_rules_map[rid])
-                    preserved.append(r)
-        self._update_entry(uid, entry, hit_rules + preserved)
+        with self._lock:
+            entry = self._matches.get(uid) or self._new_entry(uid, profile)
+            if profile and (not entry.get("profile", {}).get("avatar") or profile.get("avatar")):
+                entry["profile"] = profile
+            if profile.get("displayName"):
+                entry["name"] = profile["displayName"]
+            old_rules = list(entry.get("rules", []))
+            preserved = []
+            for r in old_rules:
+                if r.get("type") not in (KEYWORD, REGEX):
+                    rid = r.get("id")
+                    if r.get("type") == "plugin" or r.get("plugin_id") or rid in enabled_rules_map:
+                        if rid in enabled_rules_map:
+                            _refresh_hit_display(r, enabled_rules_map[rid])
+                        preserved.append(r)
+            self._update_entry(uid, entry, hit_rules + preserved)
 
     def _apply_plugin_rules(self, uid, profile):
         """跑用户添加并启用的插件规则并更新该用户的匹配结果。"""
@@ -708,8 +894,12 @@ class Matcher:
 
     # ---- 共同好友规则 ----
 
-    def _apply_mutual_rules_for_player(self, player, excluded, mutual_rules=None, me=None, cached_only=False):
-        """对单个玩家评估共同好友规则。cached_only=True 时仅读缓存不发起网络请求。"""
+    def _apply_mutual_rules_for_player(self, player, excluded, mutual_rules=None, me=None,
+                                       cached_only=False, allow_stale=False):
+        """对单个玩家评估共同好友规则。
+        cached_only=True 时仅读缓存不发起网络请求；
+        allow_stale=True 时允许使用已过期但仍保留在 DB 里的旧缓存做预览/展示。
+        """
         if mutual_rules is None:
             mutual_rules = self._enabled_rules(MUTUAL)
         if not mutual_rules:
@@ -722,32 +912,18 @@ class Matcher:
         if not uid or uid in excluded:
             return
 
-        with self._lock:
-            profile = self._profiles.get(uid) or {}
-            entry = self._matches.get(uid) or self._new_entry(uid, profile)
-            if not entry.get("name"):
-                entry["name"] = player.get("name", "")
-            existing_rules = list(entry.get("rules", []))
-
-        other_rules = [r for r in existing_rules if r.get("type") != MUTUAL]
-        existing_mutual_map = {r.get("id"): r for r in existing_rules if r.get("type") == MUTUAL}
-
-        new_mutual_rules = {}
+        rule_results = {}  # rule_id -> hit dict | None（不在 dict 表示无数据，沿用旧项）
         for rule in mutual_rules:
             limit_users = getattr(rule, "limit_users", False)
             target_uids = {u["user_id"] for u in (rule.users or []) if u.get("user_id")} if limit_users else None
             if limit_users:
                 if cached_only:
                     friends, fetched_at = self.cache.get_mutual_friends(me, uid)
-                    if friends is None or time.time() - fetched_at >= MUTUAL_TTL:
-                        if rule.id in existing_mutual_map:
-                            new_mutual_rules[rule.id] = existing_mutual_map[rule.id]
+                    if friends is None or (not allow_stale and time.time() - fetched_at >= MUTUAL_TTL):
                         continue
                 else:
                     friends = self._get_mutual_friends_list(me, uid)
                 if friends is None:
-                    if rule.id in existing_mutual_map:
-                        new_mutual_rules[rule.id] = existing_mutual_map[rule.id]
                     continue
                 matched_count = sum(1 for f in friends if (f.get("id") or f.get("userId")) in target_uids)
                 hit = compare_count(rule.operator, matched_count, rule.count)
@@ -756,15 +932,11 @@ class Matcher:
             else:
                 if cached_only:
                     count, fetched_at = self.cache.get_mutual_count(me, uid)
-                    if count is None or time.time() - fetched_at >= MUTUAL_TTL:
-                        if rule.id in existing_mutual_map:
-                            new_mutual_rules[rule.id] = existing_mutual_map[rule.id]
+                    if count is None or (not allow_stale and time.time() - fetched_at >= MUTUAL_TTL):
                         continue
                 else:
                     count = self._get_mutual_count(me, uid)
                 if count is None:
-                    if rule.id in existing_mutual_map:
-                        new_mutual_rules[rule.id] = existing_mutual_map[rule.id]
                     continue
                 hit = compare_count(rule.operator, count, rule.count)
                 actual_count = count
@@ -772,14 +944,33 @@ class Matcher:
 
             if hit:
                 display_name = format_rule_display_name(rule.name, actual_count)
-                new_mutual_rules[rule.id] = {
+                rule_results[rule.id] = {
                     "id": rule.id, "name": display_name, "raw_name": rule.name, "type": MUTUAL,
                     "reason": reason, "color": rule.color,
                     "action": {"type": "detail"},
                 }
+            else:
+                rule_results[rule.id] = None
 
-        final_rules = other_rules + list(new_mutual_rules.values())
-        self._update_entry(uid, entry, final_rules)
+        with self._lock:
+            profile = self._profiles.get(uid) or {}
+            entry = self._matches.get(uid) or self._new_entry(uid, profile)
+            if not entry.get("name"):
+                entry["name"] = player.get("name", "")
+            existing_rules = list(entry.get("rules", []))
+            other_rules = [r for r in existing_rules if r.get("type") != MUTUAL]
+            existing_mutual_map = {r.get("id"): r for r in existing_rules if r.get("type") == MUTUAL}
+
+            new_mutual_rules = []
+            for rule in mutual_rules:
+                if rule.id in rule_results:
+                    if rule_results[rule.id] is not None:
+                        new_mutual_rules.append(rule_results[rule.id])
+                elif rule.id in existing_mutual_map:
+                    new_mutual_rules.append(existing_mutual_map[rule.id])
+
+            final_rules = other_rules + new_mutual_rules
+            self._update_entry(uid, entry, final_rules)
 
     def _run_mutual_rules(self, snapshot, excluded):
         rules = self._enabled_rules(MUTUAL)
@@ -795,8 +986,39 @@ class Matcher:
 
         for rule in rules:
             self._status("共同好友规则「%s」计算中…" % rule.name)
-        for player in targets:
-            self._apply_mutual_rules_for_player(player, excluded, rules, me, cached_only=False)
+
+        now = time.time()
+        need_count = any(not getattr(r, "limit_users", False) for r in rules)
+        need_friends = any(getattr(r, "limit_users", False) for r in rules)
+        tasks = []
+        for idx, player in enumerate(targets):
+            uid = player["user_id"]
+            self._apply_mutual_rules_for_player(
+                player, excluded, rules, me, cached_only=True, allow_stale=True
+            )
+            if need_count:
+                cnt, cnt_ts = self.cache.get_mutual_count(me, uid)
+                if cnt is None:
+                    tasks.append(((0, 0.0, _FETCH_KIND_ORDER["mutual_count"], idx), "mutual_count", player))
+                elif now - cnt_ts >= MUTUAL_TTL:
+                    tasks.append(((1, cnt_ts, _FETCH_KIND_ORDER["mutual_count"], idx), "mutual_count", player))
+            if need_friends:
+                flist, flist_ts = self.cache.get_mutual_friends(me, uid)
+                if flist is None:
+                    tasks.append(((0, 0.0, _FETCH_KIND_ORDER["mutual_friends"], idx), "mutual_friends", player))
+                elif now - flist_ts >= MUTUAL_TTL:
+                    tasks.append(((1, flist_ts, _FETCH_KIND_ORDER["mutual_friends"], idx), "mutual_friends", player))
+
+        tasks.sort(key=lambda item: item[0])
+        for _prio, kind, player in tasks:
+            uid = player["user_id"]
+            if kind == "mutual_count":
+                self._get_mutual_count(me, uid)
+            elif kind == "mutual_friends":
+                self._get_mutual_friends_list(me, uid)
+            self._apply_mutual_rules_for_player(
+                player, excluded, rules, me, cached_only=True, allow_stale=True
+            )
         self._emit_matches()
 
     def _get_me_uid(self):

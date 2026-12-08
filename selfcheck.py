@@ -74,6 +74,38 @@ def test_log_parsing():
     ev = parse_line("2024.01.01 12:34:56 Log        -  [API] User Authenticated: foo (usr_abc123)")
     check("User Authenticated", ev and ev["kind"] == "local" and ev["user_id"] == "usr_abc123", repr(ev))
 
+    ev = parse_line("2026.12.08 02:16:49 Debug      -  [Authentication - XXX] Preforming post login checks for takodeo (usr_f3b2c26a)")
+    check("新版 post login checks(Preforming) 识别本地玩家",
+          ev and ev["kind"] == "local" and ev["name"] == "takodeo" and ev["user_id"] == "usr_f3b2c26a", repr(ev))
+
+    ev = parse_line("2026.12.08 02:16:49 Debug      -  [Authentication] Performing post login checks for bar (usr_def456)")
+    check("新版 post login checks(Performing) 识别本地玩家",
+          ev and ev["kind"] == "local" and ev["name"] == "bar" and ev["user_id"] == "usr_def456", repr(ev))
+
+    # 即使缺少登录行、仅收到 OnPlayerJoined + Initialized PlayerAPI "..." is local，也要反查补全 _local_uid 并排除自己
+    tmpdir = tempfile.mkdtemp()
+    try:
+        cfg_l = config_mod.Config(os.path.join(tmpdir, "c.json"))
+        cfg_l.set([{"id": "k1", "name": "计科", "type": "keyword", "keywords": ["计科"], "enabled": True}], "rules")
+        cache_l = CacheStore(os.path.join(tmpdir, "c.db"))
+        class _SelfAPI:
+            configured = True
+            def get_profile(self, uid):
+                return {"id": uid, "displayName": "SelfUser", "bio": "计科测试", "bioLinks": []}
+        m_l = Matcher(cfg_l, cache_l, api=_SelfAPI())
+        m_l.handle_log_event({"kind": "world", "location": "wrld_1:1~region(jp)", "world_id": "wrld_1", "time": "2026.12.08 02:17:00"})
+        m_l.handle_log_event({"kind": "join", "name": "SelfUser", "user_id": "usr_self_only", "time": "2026.12.08 02:17:06"})
+        m_l.handle_log_event({"kind": "local", "name": "SelfUser", "user_id": "", "time": "2026.12.08 02:17:06"})
+        m_l.run_scan()
+        check("仅靠 PlayerAPI is local 也能反查补全 _local_uid 并排除自己",
+              m_l._local_uid == "usr_self_only" and "usr_self_only" in m_l._compute_excluded()
+              and "usr_self_only" not in m_l._matches)
+        roster_l = m_l.get_roster()
+        check("房间状态表将反查出的本地玩家标为「本机」",
+              any(e["user_id"] == "usr_self_only" and e["status"] == "本机" for e in roster_l), repr(roster_l))
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
     check("普通日志应忽略",
           parse_line("2024.01.01 12:34:56 Log        -  [SaveSystem] Save data") is None)
 

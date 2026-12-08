@@ -309,6 +309,8 @@ class Matcher:
             record_args = None
             with self._lock:
                 self._players[key] = {"name": name, "user_id": uid}
+                if not self._local_uid and self._local_name and name and name == self._local_name and uid:
+                    self._local_uid = uid
                 is_self = bool(
                     (uid and uid == self._local_uid)
                     or (not self._local_uid and self._local_name and name and name == self._local_name)
@@ -340,14 +342,25 @@ class Matcher:
             self._emit_matches()
             self._status(None)
         elif kind == "local":
+            removed_match = False
             with self._lock:
                 if ev.get("user_id"):
                     self._local_uid = ev["user_id"]
                 if ev.get("name"):
                     self._local_name = ev["name"]
-                # 日志里只有名字没有id时，把自己从匹配里去掉（按名字）
-                self._matches.pop(self._local_uid, None)
-                self._matches.pop("name:" + self._local_name, None)
+                # 日志里只有名字没有 uid 时（如 Initialized PlayerAPI "xxx" is local），
+                # 从房间玩家表按名字反查补全 _local_uid，确保始终能准确排除本机玩家
+                if not self._local_uid and self._local_name:
+                    for p in self._players.values():
+                        if p.get("name") == self._local_name and p.get("user_id"):
+                            self._local_uid = p["user_id"]
+                            break
+                if self._local_uid and self._matches.pop(self._local_uid, None) is not None:
+                    removed_match = True
+                if self._local_name and self._matches.pop("name:" + self._local_name, None) is not None:
+                    removed_match = True
+            if removed_match:
+                self._emit_matches()
 
     def _schedule_scan(self):
         with self._lock:
@@ -854,10 +867,20 @@ class Matcher:
 
     def _compute_excluded(self):
         """所有启用中的排除规则命中的 uid 集合（自己永远在其中，避免匹配到自己）。"""
-        excluded = {self._local_uid} if self._local_uid else set()
+        excluded = set()
+        with self._lock:
+            local_uid = self._local_uid
+            if not local_uid and self._local_name:
+                for p in self._players.values():
+                    if p.get("name") == self._local_name and p.get("user_id"):
+                        local_uid = p["user_id"]
+                        self._local_uid = local_uid
+                        break
+        if local_uid:
+            excluded.add(local_uid)
         for rule in self._enabled_rules(EXCLUDE):
-            if rule.exclude_self and self._local_uid:
-                excluded.add(self._local_uid)
+            if rule.exclude_self and local_uid:
+                excluded.add(local_uid)
             if rule.exclude_friends:
                 with self._lock:
                     excluded.update(self._friends.keys())
@@ -1146,6 +1169,7 @@ class Matcher:
 
     def get_roster(self):
         """当前实例内所有玩家的状态：名字、检测状态、命中的规则（含零命中的）。"""
+        excluded = self._compute_excluded()
         with self._lock:
             roster = []
             for p in self._players.values():
@@ -1157,9 +1181,13 @@ class Matcher:
                     "status": "等待检测",
                     "bio": "",
                 }
-                if uid and uid == self._local_uid:
+                is_local = bool(
+                    (uid and uid == self._local_uid)
+                    or (self._local_name and p.get("name") == self._local_name)
+                )
+                if is_local:
                     entry["status"] = "本机"
-                elif uid and uid in self._compute_excluded():
+                elif uid and uid in excluded:
                     entry["status"] = "已排除"
                 elif not uid:
                     entry["status"] = "无法查询"

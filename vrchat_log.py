@@ -20,6 +20,7 @@ import time
 LINE_RE = re.compile(r"^(\d{4}\.\d{2}\.\d{2} \d{2}:\d{2}:\d{2})\s+\S+\s+-\s+(.*)$")
 CLEAN_ID_RE = re.compile(r"[^a-zA-Z0-9_\-~:()]")
 WORLD_RE = re.compile(r"wrld_[0-9a-fA-F-]{8,}")
+POST_LOGIN_RE = re.compile(r"P(?:re|er)forming post login checks for (.+)$")
 
 JOIN_TAG = "] OnPlayerJoined"
 LEFT_TAG = "] OnPlayerLeft"
@@ -148,6 +149,12 @@ def parse_line(line):
     if "] User Authenticated: " in rest:
         idx = rest.rfind("] User Authenticated: ")
         name, uid = parse_user_info(rest[idx + len("] User Authenticated: "):])
+        if name or uid:
+            return {"kind": "local", "name": name, "user_id": uid, "time": ts}
+
+    plm = POST_LOGIN_RE.search(rest)
+    if plm:
+        name, uid = parse_user_info(plm.group(1))
         if name or uid:
             return {"kind": "local", "name": name, "user_id": uid, "time": ts}
 

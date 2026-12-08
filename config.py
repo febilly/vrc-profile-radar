@@ -120,7 +120,19 @@ EXAMPLE_RULES = [
     },
 ]
 
-from presence_rules import default_reminder_rules, default_status_rules
+from presence_rules import (
+    default_reminder_rules,
+    default_status_rules,
+    normalize_reminder_rules,
+    normalize_status_rules,
+)
+
+DEFAULT_PROFILE_ID = "profile-default"
+DEFAULT_PROFILE_NAME = "默认"
+
+
+def _deepcopy_json(obj):
+    return json.loads(json.dumps(obj, ensure_ascii=False))
 
 DEFAULT_CONFIG = {
     "cookies": {
@@ -218,6 +230,7 @@ class Config:
             if not isinstance(self.data, dict):
                 self.data = {}
             self._fill_defaults(self.data, DEFAULT_CONFIG)
+            self._ensure_rule_profiles()
             if not os.path.exists(self.path):
                 self.save()
 
@@ -249,6 +262,7 @@ class Config:
 
     def save(self):
         with self._lock:
+            self._sync_active_profile_from_live()
             try:
                 os.makedirs(os.path.dirname(os.path.abspath(self.path)) or ".", exist_ok=True)
                 tmp = self.path + ".tmp"
@@ -322,3 +336,326 @@ class Config:
 
     def new_rule_id(self):
         return "rule-" + uuid.uuid4().hex[:8]
+
+    def new_profile_id(self):
+        return "profile-" + uuid.uuid4().hex[:8]
+
+    # ---- 多套规则配置文件（仅涵盖：雷达规则 / 状态切换规则 / 提醒规则） ----
+
+    def _live_rule_bundle(self):
+        rules = self.data.get("rules")
+        if not isinstance(rules, list):
+            rules = []
+        pres = self.data.setdefault("presence", {})
+        s_rules = normalize_status_rules(pres.get("status_rules"))
+        r_rules = normalize_reminder_rules(pres.get("reminder_rules"))
+        return {
+            "rules": _deepcopy_json(rules),
+            "status_rules": _deepcopy_json(s_rules),
+            "reminder_rules": _deepcopy_json(r_rules),
+        }
+
+    def _apply_rule_bundle_to_live(self, bundle):
+        rules = bundle.get("rules")
+        if not isinstance(rules, list):
+            rules = []
+        self.data["rules"] = _deepcopy_json(rules)
+        pres = self.data.setdefault("presence", {})
+        pres["status_rules"] = normalize_status_rules(_deepcopy_json(bundle.get("status_rules")))
+        pres["reminder_rules"] = normalize_reminder_rules(_deepcopy_json(bundle.get("reminder_rules")))
+
+    def _ensure_rule_profiles(self):
+        """保证 data['rule_profiles'] 始终合法且至少含 1 套配置；老配置无缝迁移为「默认」。"""
+        rp = self.data.get("rule_profiles")
+        items = []
+        if isinstance(rp, dict) and isinstance(rp.get("items"), list):
+            seen_ids = set()
+            for raw in rp["items"]:
+                if not isinstance(raw, dict):
+                    continue
+                pid = str(raw.get("id") or "").strip() or self.new_profile_id()
+                if pid in seen_ids:
+                    pid = self.new_profile_id()
+                seen_ids.add(pid)
+                name = str(raw.get("name") or "").strip() or DEFAULT_PROFILE_NAME
+                rules = raw.get("rules") if isinstance(raw.get("rules"), list) else []
+                s_rules = normalize_status_rules(raw.get("status_rules"))
+                r_rules = normalize_reminder_rules(raw.get("reminder_rules"))
+                items.append({
+                    "id": pid,
+                    "name": name,
+                    "rules": _deepcopy_json(rules),
+                    "status_rules": _deepcopy_json(s_rules),
+                    "reminder_rules": _deepcopy_json(r_rules),
+                })
+
+        if not items:
+            bundle = self._live_rule_bundle()
+            items = [{
+                "id": DEFAULT_PROFILE_ID,
+                "name": DEFAULT_PROFILE_NAME,
+                **bundle,
+            }]
+            active_id = DEFAULT_PROFILE_ID
+        else:
+            active_id = str((rp or {}).get("active_id") or "")
+            if not any(p["id"] == active_id for p in items):
+                active_id = items[0]["id"]
+
+        self.data["rule_profiles"] = {"active_id": active_id, "items": items}
+        self._sync_active_profile_from_live()
+
+    def _sync_active_profile_from_live(self):
+        """将当前生效的三类规则同步写回当前激活的配置文件条目，避免切换或保存时丢改动。"""
+        rp = self.data.get("rule_profiles")
+        if not isinstance(rp, dict) or not isinstance(rp.get("items"), list) or not rp["items"]:
+            return
+        active_id = rp.get("active_id")
+        target = next((p for p in rp["items"] if p.get("id") == active_id), None)
+        if target is None:
+            target = rp["items"][0]
+            rp["active_id"] = target["id"]
+        bundle = self._live_rule_bundle()
+        target["rules"] = bundle["rules"]
+        target["status_rules"] = bundle["status_rules"]
+        target["reminder_rules"] = bundle["reminder_rules"]
+
+    def _unique_profile_name(self, base_name, exclude_id=None):
+        base = str(base_name or "").strip() or "新配置"
+        rp = self.data.get("rule_profiles") or {}
+        used = {
+            p.get("name") for p in (rp.get("items") or [])
+            if p.get("id") != exclude_id
+        }
+        if base not in used:
+            return base
+        n = 2
+        while "%s (%d)" % (base, n) in used:
+            n += 1
+        return "%s (%d)" % (base, n)
+
+    def list_rule_profiles(self):
+        """返回 (active_id, profiles_list)，包含每套配置的最新规则副本。"""
+        with self._lock:
+            self._ensure_rule_profiles()
+            rp = self.data["rule_profiles"]
+            return rp["active_id"], _deepcopy_json(rp["items"])
+
+    def get_active_rule_profile(self):
+        with self._lock:
+            self._ensure_rule_profiles()
+            rp = self.data["rule_profiles"]
+            active_id = rp["active_id"]
+            item = next((p for p in rp["items"] if p["id"] == active_id), rp["items"][0])
+            return _deepcopy_json(item)
+
+    def get_rule_profile(self, profile_id):
+        with self._lock:
+            self._ensure_rule_profiles()
+            for item in self.data["rule_profiles"]["items"]:
+                if item["id"] == profile_id:
+                    return _deepcopy_json(item)
+            return None
+
+    def create_rule_profile(self, name, template="default", activate=False):
+        """新建规则配置文件。
+
+        template:
+          - 'default': 使用系统默认规则（示例雷达规则 + 默认状态/提醒规则）
+          - 'blank':   空白规则（空雷达规则 + 仅含兜底的状态规则 + 空提醒规则）
+          - 'current': 复制当前激活配置的三类规则
+        """
+        clean_name = str(name or "").strip()
+        if not clean_name:
+            raise ValueError("配置名称不能为空")
+        with self._lock:
+            self._ensure_rule_profiles()
+            if template == "blank":
+                bundle = {
+                    "rules": [],
+                    "status_rules": [default_status_rules()[-1]],
+                    "reminder_rules": [],
+                }
+            elif template == "current":
+                bundle = self._live_rule_bundle()
+            else:
+                bundle = {
+                    "rules": _deepcopy_json(EXAMPLE_RULES),
+                    "status_rules": default_status_rules(),
+                    "reminder_rules": default_reminder_rules(),
+                }
+            item = {
+                "id": self.new_profile_id(),
+                "name": clean_name,
+                **bundle,
+            }
+            self.data["rule_profiles"]["items"].append(item)
+            if activate:
+                self.data["rule_profiles"]["active_id"] = item["id"]
+                self._apply_rule_bundle_to_live(item)
+            self.save()
+            return _deepcopy_json(item)
+
+    def duplicate_rule_profile(self, profile_id, new_name=None):
+        """复制指定配置文件，返回新创建的配置副本。"""
+        with self._lock:
+            self._ensure_rule_profiles()
+            items = self.data["rule_profiles"]["items"]
+            idx = next((i for i, p in enumerate(items) if p["id"] == profile_id), None)
+            if idx is None:
+                raise KeyError("未找到配置文件: %s" % profile_id)
+            src = items[idx]
+            name = str(new_name or "").strip()
+            if not name:
+                name = self._unique_profile_name(src["name"] + " 副本")
+            dup = {
+                "id": self.new_profile_id(),
+                "name": name,
+                "rules": _deepcopy_json(src.get("rules") or []),
+                "status_rules": normalize_status_rules(_deepcopy_json(src.get("status_rules"))),
+                "reminder_rules": normalize_reminder_rules(_deepcopy_json(src.get("reminder_rules"))),
+            }
+            items.insert(idx + 1, dup)
+            self.save()
+            return _deepcopy_json(dup)
+
+    def rename_rule_profile(self, profile_id, new_name):
+        clean_name = str(new_name or "").strip()
+        if not clean_name:
+            raise ValueError("配置名称不能为空")
+        with self._lock:
+            self._ensure_rule_profiles()
+            target = next((p for p in self.data["rule_profiles"]["items"] if p["id"] == profile_id), None)
+            if target is None:
+                raise KeyError("未找到配置文件: %s" % profile_id)
+            target["name"] = clean_name
+            self.save()
+            return _deepcopy_json(target)
+
+    def delete_rule_profile(self, profile_id):
+        """删除指定配置文件（至少保留 1 套）。若删除的是当前激活配置，自动切换到相邻配置。
+
+        返回 (被删除的配置, 当前激活的配置, 是否发生了激活切换)。
+        """
+        with self._lock:
+            self._ensure_rule_profiles()
+            rp = self.data["rule_profiles"]
+            items = rp["items"]
+            if len(items) <= 1:
+                raise ValueError("至少需要保留一套配置文件，无法删除")
+            idx = next((i for i, p in enumerate(items) if p["id"] == profile_id), None)
+            if idx is None:
+                raise KeyError("未找到配置文件: %s" % profile_id)
+            removed = items.pop(idx)
+            switched = False
+            if rp["active_id"] == profile_id:
+                next_idx = min(idx, len(items) - 1)
+                next_active = items[next_idx]
+                rp["active_id"] = next_active["id"]
+                self._apply_rule_bundle_to_live(next_active)
+                switched = True
+            self.save()
+            active_now = next(p for p in items if p["id"] == rp["active_id"])
+            return _deepcopy_json(removed), _deepcopy_json(active_now), switched
+
+    def activate_rule_profile(self, profile_id):
+        """激活指定配置文件：先将当前改动存回旧配置，再把目标配置的三类规则载入生效。"""
+        with self._lock:
+            self._ensure_rule_profiles()
+            rp = self.data["rule_profiles"]
+            target = next((p for p in rp["items"] if p["id"] == profile_id), None)
+            if target is None:
+                raise KeyError("未找到配置文件: %s" % profile_id)
+            if rp["active_id"] != profile_id:
+                self._sync_active_profile_from_live()
+                rp["active_id"] = profile_id
+                self._apply_rule_bundle_to_live(target)
+                self.save()
+            return _deepcopy_json(target)
+
+    def move_rule_profile(self, profile_id, delta):
+        with self._lock:
+            self._ensure_rule_profiles()
+            items = self.data["rule_profiles"]["items"]
+            idx = next((i for i, p in enumerate(items) if p["id"] == profile_id), None)
+            if idx is None:
+                return False
+            new_idx = idx + int(delta)
+            if 0 <= new_idx < len(items):
+                items[idx], items[new_idx] = items[new_idx], items[idx]
+                self.save()
+                return True
+            return False
+
+    def export_rule_profile(self, profile_id):
+        """导出单套配置文件（包含雷达规则、状态切换规则与提醒规则）。"""
+        profile = self.get_rule_profile(profile_id)
+        if profile is None:
+            raise KeyError("未找到配置文件: %s" % profile_id)
+        return {
+            "app": "vrc-social-assistant",
+            "kind": "rule_profile",
+            "version": 1,
+            "name": profile["name"],
+            "rules": profile["rules"],
+            "status_rules": profile["status_rules"],
+            "reminder_rules": profile["reminder_rules"],
+        }
+
+    def import_rule_profile(self, data, name_override=None, activate=False):
+        """从 JSON 载荷导入为一套新的配置文件，返回 (新配置, 跳过的无效规则数)。"""
+        if not isinstance(data, dict):
+            raise ValueError("配置文件格式无效：需要 JSON 对象")
+        kind = data.get("kind")
+        if kind and kind != "rule_profile":
+            raise ValueError("文件类型不是规则配置文件（kind=%s）" % kind)
+        if not any(k in data for k in ("rules", "status_rules", "reminder_rules")):
+            raise ValueError("文件中未包含任何雷达/状态切换/提醒规则")
+
+        from rules import load_rules_payload
+        from presence_rules import load_presence_rules_payload
+
+        skipped = 0
+        raw_radar = data.get("rules")
+        radar_dicts = []
+        if isinstance(raw_radar, list):
+            builtin_entries = []
+            for entry in raw_radar:
+                if isinstance(entry, dict) and entry.get("plugin_id") and entry.get("type") and entry.get("name"):
+                    p_copy = _deepcopy_json(entry)
+                    if not p_copy.get("id"):
+                        p_copy["id"] = self.new_rule_id()
+                    radar_dicts.append(p_copy)
+                else:
+                    builtin_entries.append(entry)
+            parsed_radar, bad_radar = load_rules_payload(builtin_entries)
+            radar_dicts = [r.to_dict() for r in parsed_radar] + radar_dicts
+            skipped += bad_radar
+
+        s_rules, r_rules, bad_pres = load_presence_rules_payload({
+            "status_rules": data.get("status_rules") or [],
+            "reminder_rules": data.get("reminder_rules") or [],
+        })
+        skipped += bad_pres
+        # 确保状态切换规则至少包含兜底规则
+        s_rules = normalize_status_rules(s_rules) if s_rules else [default_status_rules()[-1]]
+        r_rules = normalize_reminder_rules(r_rules)
+
+        with self._lock:
+            self._ensure_rule_profiles()
+            raw_name = str(name_override or data.get("name") or "导入配置").strip()
+            name = self._unique_profile_name(raw_name)
+            item = {
+                "id": self.new_profile_id(),
+                "name": name,
+                "rules": radar_dicts,
+                "status_rules": s_rules,
+                "reminder_rules": r_rules,
+            }
+            self.data["rule_profiles"]["items"].append(item)
+            if activate:
+                self._sync_active_profile_from_live()
+                self.data["rule_profiles"]["active_id"] = item["id"]
+                self._apply_rule_bundle_to_live(item)
+            self.save()
+            return _deepcopy_json(item), skipped

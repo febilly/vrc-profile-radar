@@ -1,4 +1,4 @@
-"""主面板：雷达 / 状态切换 / 通用设置 三大顶层选项卡。
+"""主面板：雷达 / 状态切换 / 配置文件 / 通用设置 四大顶层选项卡。
 
 所有更改即时生效并自动保存（内存立即更新、写盘防抖合并、副作用去抖应用），无保存按钮。
 与悬浮窗分离：悬浮窗只负责游戏内显示匹配结果与底部状态栏；主面板负责配置，关掉即退出。
@@ -9,7 +9,7 @@ import re
 import threading
 import time
 import tkinter as tk
-from tkinter import ttk, filedialog
+from tkinter import ttk, filedialog, messagebox
 
 import theme
 from theme import BG, BG_INPUT, BORDER, FG, FG_DIM, OK, ERR, WARN
@@ -150,9 +150,10 @@ class MainWindow:
         self.on_quit = on_quit
         self.overlay = overlay
         self.presence_engine = presence_engine
+        self._is_demo = bool(getattr(root, "_demo", False))
 
         self.top = tk.Toplevel(root)
-        self.top.title("VRC 社交助手" + ("（演示模式）" if getattr(root, "_demo", False) else ""))
+        self._update_title()
         w = int(config.get("ui", "main_w", default=820) * theme.SCALE)
         h = int(config.get("ui", "main_h", default=640) * theme.SCALE)
         w = min(w, int(self.top.winfo_screenwidth() * 0.9))
@@ -201,7 +202,14 @@ class MainWindow:
         else:
             self.presence_tab = self._build_presence_placeholder()
 
-        # ---- 3. 通用设置 ----
+        # ---- 3. 配置文件（多套规则方案：仅涵盖雷达/状态切换/提醒规则） ----
+        self.profiles_tab = ProfilesTab(
+            self.notebook, config,
+            on_before_switch=self._flush_all_rule_editors,
+            on_profile_changed=self._on_profile_changed,
+        )
+
+        # ---- 4. 通用设置 ----
         self.general_settings_tab = GeneralSettingsTab(
             self.notebook, config, matcher, self.apply_hooks, overlay=overlay,
         )
@@ -209,8 +217,20 @@ class MainWindow:
 
         self.notebook.add(self.radar_tab, text=" 雷达 ")
         self.notebook.add(self.presence_tab, text=" 状态切换 ")
+        self.notebook.add(self.profiles_tab, text=" 配置文件 ")
         self.notebook.add(self.general_settings_tab, text=" 通用设置 ")
         self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+
+    def _update_title(self):
+        pname = "默认"
+        if hasattr(self.config, "get_active_rule_profile"):
+            active = self.config.get_active_rule_profile()
+            if active and active.get("name"):
+                pname = active["name"]
+        title = "VRC 社交助手 · [%s]" % pname
+        if self._is_demo:
+            title += "（演示模式）"
+        self.top.title(title)
 
     def _build_presence_placeholder(self):
         frame = ttk.Frame(self.notebook, padding=16)
@@ -221,17 +241,54 @@ class MainWindow:
         mapping = {
             "radar": self.radar_tab,
             "presence": self.presence_tab,
+            "profiles": self.profiles_tab,
             "general": self.general_settings_tab,
         }
         target = mapping.get(tab_name)
         if target is not None:
             self.notebook.select(target)
 
-    def _on_tab_changed(self, event=None):
+    def _flush_all_rule_editors(self):
         if hasattr(self, "rule_editor") and getattr(self.rule_editor, "_pending_wb", None):
             self.rule_editor._flush_wb()
         if hasattr(self, "presence_tab") and hasattr(self.presence_tab, "flush_pending"):
             self.presence_tab.flush_pending()
+
+    def _on_tab_changed(self, event=None):
+        self._flush_all_rule_editors()
+        if hasattr(self, "profiles_tab"):
+            try:
+                if self.notebook.select() == str(self.profiles_tab):
+                    self.profiles_tab.refresh()
+            except Exception:
+                pass
+
+    def _on_profile_changed(self, activated=False):
+        self._update_title()
+        if not activated:
+            return
+        if hasattr(self, "rule_editor"):
+            try:
+                self.rule_editor.reload_from_config()
+            except Exception:
+                pass
+        if hasattr(self, "presence_tab") and hasattr(self.presence_tab, "reload_from_config"):
+            try:
+                self.presence_tab.reload_from_config()
+            except Exception:
+                pass
+        elif self.presence_engine is not None:
+            if getattr(self.presence_engine, "_demo_reminder_rules", None) is not None:
+                self.presence_engine._demo_reminder_rules = None
+            self.presence_engine.reload_settings()
+        if self.matcher is not None:
+            self.matcher.reload_settings()
+            self.matcher.rescan(immediate=True)
+        if hasattr(self, "status_tab"):
+            try:
+                self.status_tab._refresh()
+            except Exception:
+                pass
 
     def _on_plugins_changed(self):
         if hasattr(self, "rule_editor"):
@@ -257,7 +314,7 @@ class MainWindow:
                 pass
 
     def _on_rules_imported(self):
-        self.rule_editor._reload_tree()
+        self.rule_editor.reload_from_config()
         self._on_rules_changed()
 
     def _reload_rules(self):
@@ -267,16 +324,16 @@ class MainWindow:
         self.top.deiconify()
         self.top.lift()
         self.top.focus_force()
+        self._update_title()
         self.general_settings_tab.refresh()
         self.radar_settings_tab.refresh()
+        if hasattr(self, "profiles_tab"):
+            self.profiles_tab.refresh()
         if tab:
             self.select_tab(tab)
 
     def _on_close(self):
-        if hasattr(self, "rule_editor") and getattr(self.rule_editor, "_pending_wb", None):
-            self.rule_editor._flush_wb()
-        if hasattr(self, "presence_tab") and hasattr(self.presence_tab, "flush_pending"):
-            self.presence_tab.flush_pending()
+        self._flush_all_rule_editors()
         if self.on_quit:
             self.on_quit()
         else:
@@ -398,6 +455,25 @@ class RuleEditor(ttk.Frame):
             self.tree.selection_set(selected)
         elif self.tree.get_children():
             self.tree.selection_set(self.tree.get_children()[0])
+
+    def reload_from_config(self):
+        """切换配置文件或导入规则后，彻底重建规则列表与右侧编辑表单。"""
+        if self._wb_after:
+            try:
+                self.after_cancel(self._wb_after)
+            except Exception:
+                pass
+            self._wb_after = None
+        self._pending_wb.clear()
+        self.selected_id = None
+        self._reload_tree()
+        children = self.tree.get_children()
+        if children:
+            self.tree.selection_set(children[0])
+            self._on_select()
+        else:
+            for w in self.form_holder.winfo_children():
+                w.destroy()
 
     def _refresh_plugin_buttons(self):
         if not hasattr(self, "plugin_btn_frame"):
@@ -1800,3 +1876,503 @@ class PluginsTab(ttk.Frame):
                 os.startfile(path)
             except Exception:
                 pass
+
+
+class _ProfileCreateDialog(tk.Toplevel):
+    """新建规则配置文件对话框：输入名称、选择初始模板与是否立即激活。"""
+
+    def __init__(self, parent, default_name="新配置"):
+        super().__init__(parent)
+        self.title("新建配置文件")
+        self.configure(bg=BG)
+        self.resizable(False, False)
+        self.result = None  # {"name": str, "template": str, "activate": bool} | None
+
+        body = ttk.Frame(self, padding=14)
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(1, weight=1)
+
+        ttk.Label(body, text="配置名称").grid(row=0, column=0, sticky="e", padx=(0, 8), pady=4)
+        self.name_var = tk.StringVar(value=default_name)
+        entry = ttk.Entry(body, textvariable=self.name_var, width=28)
+        entry.grid(row=0, column=1, sticky="we", pady=4)
+
+        ttk.Label(body, text="初始规则").grid(row=1, column=0, sticky="e", padx=(0, 8), pady=6)
+        self.tpl_var = tk.StringVar(value="default")
+        seg = segmented(
+            body,
+            [("基于默认规则", "default"), ("空白规则", "blank"), ("复制当前配置", "current")],
+            self.tpl_var,
+        )
+        seg.grid(row=1, column=1, sticky="w", pady=6)
+
+        self.activate_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(body, text="创建后立即激活", variable=self.activate_var).grid(
+            row=2, column=1, sticky="w", pady=(4, 2)
+        )
+
+        self.err_lbl = ttk.Label(body, text="", style="Dim.TLabel")
+        self.err_lbl.grid(row=3, column=1, sticky="w", pady=(2, 0))
+
+        btns = ttk.Frame(self, padding=(14, 0, 14, 12))
+        btns.pack(fill="x")
+        ttk.Button(btns, text="取消", command=self._cancel).pack(side="right")
+        ttk.Button(btns, text="创建", style="Accent.TButton", command=self._confirm).pack(
+            side="right", padx=(0, 8)
+        )
+
+        self.bind("<Return>", lambda e: self._confirm())
+        self.bind("<Escape>", lambda e: self._cancel())
+        entry.focus_set()
+        entry.selection_range(0, "end")
+        self.grab_set()
+
+    def _confirm(self):
+        name = self.name_var.get().strip()
+        if not name:
+            self.err_lbl.config(text="配置名称不能为空", foreground=ERR)
+            return
+        self.result = {
+            "name": name,
+            "template": self.tpl_var.get(),
+            "activate": bool(self.activate_var.get()),
+        }
+        self.destroy()
+
+    def _cancel(self):
+        self.result = None
+        self.destroy()
+
+
+class _ProfileRenameDialog(tk.Toplevel):
+    """重命名配置文件对话框。"""
+
+    def __init__(self, parent, current_name):
+        super().__init__(parent)
+        self.title("重命名配置文件")
+        self.configure(bg=BG)
+        self.resizable(False, False)
+        self.result = None
+
+        body = ttk.Frame(self, padding=14)
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(1, weight=1)
+
+        ttk.Label(body, text="新名称").grid(row=0, column=0, sticky="e", padx=(0, 8), pady=4)
+        self.name_var = tk.StringVar(value=current_name or "")
+        entry = ttk.Entry(body, textvariable=self.name_var, width=28)
+        entry.grid(row=0, column=1, sticky="we", pady=4)
+
+        self.err_lbl = ttk.Label(body, text="", style="Dim.TLabel")
+        self.err_lbl.grid(row=1, column=1, sticky="w", pady=(2, 0))
+
+        btns = ttk.Frame(self, padding=(14, 0, 14, 12))
+        btns.pack(fill="x")
+        ttk.Button(btns, text="取消", command=self._cancel).pack(side="right")
+        ttk.Button(btns, text="确定", style="Accent.TButton", command=self._confirm).pack(
+            side="right", padx=(0, 8)
+        )
+
+        self.bind("<Return>", lambda e: self._confirm())
+        self.bind("<Escape>", lambda e: self._cancel())
+        entry.focus_set()
+        entry.selection_range(0, "end")
+        self.grab_set()
+
+    def _confirm(self):
+        name = self.name_var.get().strip()
+        if not name:
+            self.err_lbl.config(text="配置名称不能为空", foreground=ERR)
+            return
+        self.result = name
+        self.destroy()
+
+    def _cancel(self):
+        self.result = None
+        self.destroy()
+
+
+class ProfilesTab(ttk.Frame):
+    """配置文件管理页：维护多套规则方案（仅涵盖雷达规则、状态切换规则、提醒规则）。"""
+
+    def __init__(self, parent, config, on_before_switch=None, on_profile_changed=None):
+        super().__init__(parent, padding=10)
+        self.config = config
+        self.on_before_switch = on_before_switch
+        self.on_profile_changed = on_profile_changed
+        self._selected_id = None
+
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(3, weight=1)
+        self.rowconfigure(4, weight=1)
+
+        # ---- 顶部当前激活提示 ----
+        head = ttk.Frame(self)
+        head.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        self.active_lbl = ttk.Label(head, text="", font=(theme.FONT, 10, "bold"))
+        self.active_lbl.pack(anchor="w")
+        ttk.Label(
+            head,
+            text="配置文件仅保存与切换三类规则（雷达规则 / 状态切换规则 / 提醒规则），不影响 Cookie、悬浮窗外观、大模型等其他设置。",
+            style="Dim.TLabel",
+            wraplength=theme.px(740),
+        ).pack(anchor="w", pady=(2, 0))
+
+        # ---- 操作栏 1：激活 / 新建 / 复制 / 重命名 / 删除 / 排序 ----
+        bar1 = ttk.Frame(self)
+        bar1.grid(row=1, column=0, sticky="ew", pady=(0, 4))
+        self.btn_activate = btn(bar1, "激活", self._on_activate, style="Accent.TButton")
+        self.btn_activate.pack(side="left")
+        btn(bar1, "＋新建", self._on_create).pack(side="left", padx=(8, 0))
+        btn(bar1, "复制", self._on_duplicate).pack(side="left", padx=(6, 0))
+        btn(bar1, "重命名", self._on_rename).pack(side="left", padx=(6, 0))
+        btn(bar1, "删除", self._on_delete).pack(side="left", padx=(6, 0))
+        btn(bar1, "上移", lambda: self._on_move(-1)).pack(side="left", padx=(14, 0))
+        btn(bar1, "下移", lambda: self._on_move(1)).pack(side="left", padx=(6, 0))
+
+        # ---- 操作栏 2：整套导入导出 + 状态提示 ----
+        bar2 = ttk.Frame(self)
+        bar2.grid(row=2, column=0, sticky="ew", pady=(0, 8))
+        btn(bar2, "导出配置文件", self._on_export).pack(side="left")
+        btn(bar2, "导入配置文件", self._on_import).pack(side="left", padx=(6, 0))
+        self.status_label = ttk.Label(bar2, text="双击列表项也可直接激活", style="Dim.TLabel")
+        self.status_label.pack(side="right", padx=(8, 0))
+
+        # ---- 配置文件列表 ----
+        table_frame = ttk.Frame(self)
+        table_frame.grid(row=3, column=0, sticky="nsew", pady=(0, 8))
+        table_frame.rowconfigure(0, weight=1)
+        table_frame.columnconfigure(0, weight=1)
+
+        cols = ("active", "name", "radar_cnt", "status_cnt", "reminder_cnt")
+        self.tree = ttk.Treeview(table_frame, columns=cols, show="headings", height=7, selectmode="browse")
+        for col, text, width, anchor in (
+            ("active", "状态", theme.px(74), "center"),
+            ("name", "配置名称", theme.px(210), "w"),
+            ("radar_cnt", "雷达规则", theme.px(130), "w"),
+            ("status_cnt", "状态规则", theme.px(130), "w"),
+            ("reminder_cnt", "提醒规则", theme.px(130), "w"),
+        ):
+            self.tree.heading(col, text=text)
+            self.tree.column(col, width=width, anchor=anchor)
+        self.tree.tag_configure("active_profile", background="#25384d")
+
+        scroll = ttk.Scrollbar(table_frame, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scroll.set)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        scroll.grid(row=0, column=1, sticky="ns")
+
+        self.tree.bind("<<TreeviewSelect>>", self._on_select)
+        self.tree.bind("<Double-Button-1>", lambda e: self._on_activate())
+
+        # ---- 选中配置规则预览 ----
+        preview_box = ttk.LabelFrame(self, text="选中配置规则预览", padding=8)
+        preview_box.grid(row=4, column=0, sticky="nsew")
+        preview_box.rowconfigure(0, weight=1)
+        preview_box.columnconfigure(0, weight=1)
+
+        self.preview_text = tk.Text(
+            preview_box, height=8, wrap="word", relief="flat",
+            bg="#131417", fg=FG, insertbackground=FG,
+            selectbackground="#34435c", selectforeground=FG,
+            font=(theme.FONT, 9), padx=8, pady=6,
+            highlightthickness=1, highlightbackground=BORDER,
+        )
+        p_scroll = ttk.Scrollbar(preview_box, orient="vertical", command=self.preview_text.yview)
+        self.preview_text.configure(yscrollcommand=p_scroll.set, state="disabled")
+        self.preview_text.grid(row=0, column=0, sticky="nsew")
+        p_scroll.grid(row=0, column=1, sticky="ns")
+
+        self.refresh()
+
+    def _hint(self, text, color=FG_DIM):
+        self.status_label.config(text=text, foreground=color)
+
+    def _flush_editors(self):
+        if callable(self.on_before_switch):
+            try:
+                self.on_before_switch()
+            except Exception:
+                pass
+
+    def _selected_profile_id(self):
+        sel = self.tree.selection()
+        if sel:
+            return sel[0]
+        return self._selected_id
+
+    @staticmethod
+    def _count_summary(items):
+        total = len(items or [])
+        enabled = sum(1 for r in (items or []) if isinstance(r, dict) and r.get("enabled", True))
+        return "%d 条（%d 启用）" % (total, enabled)
+
+    def refresh(self, select_id=None):
+        self._flush_editors()
+        active_id, items = self.config.list_rule_profiles()
+        active_item = next((p for p in items if p["id"] == active_id), items[0] if items else None)
+        active_name = active_item["name"] if active_item else "默认"
+        self.active_lbl.config(text="当前激活配置：%s" % active_name)
+
+        keep_id = select_id or self._selected_profile_id() or active_id
+        self.tree.delete(*self.tree.get_children())
+        for p in items:
+            pid = p["id"]
+            is_active = pid == active_id
+            tags = ("active_profile",) if is_active else ()
+            self.tree.insert(
+                "", "end", iid=pid,
+                values=(
+                    "● 当前" if is_active else "",
+                    p["name"],
+                    self._count_summary(p.get("rules")),
+                    self._count_summary(p.get("status_rules")),
+                    self._count_summary(p.get("reminder_rules")),
+                ),
+                tags=tags,
+            )
+        if keep_id and self.tree.exists(keep_id):
+            self.tree.selection_set(keep_id)
+            self._selected_id = keep_id
+        elif self.tree.get_children():
+            first = self.tree.get_children()[0]
+            self.tree.selection_set(first)
+            self._selected_id = first
+        self._render_preview()
+
+    def _on_select(self, _=None):
+        sel = self.tree.selection()
+        if sel:
+            self._selected_id = sel[0]
+        self._render_preview()
+
+    def _render_preview(self):
+        pid = self._selected_profile_id()
+        profile = self.config.get_rule_profile(pid) if pid else None
+        lines = []
+        if profile is None:
+            lines.append("请选择一个配置文件以查看其规则摘要。")
+        else:
+            r_rules = profile.get("rules") or []
+            s_rules = profile.get("status_rules") or []
+            m_rules = profile.get("reminder_rules") or []
+
+            lines.append("【雷达规则 · %d 条】" % len(r_rules))
+            if not r_rules:
+                lines.append("  （空）")
+            else:
+                for r in r_rules:
+                    mark = "✓" if r.get("enabled", True) else "×"
+                    tname = TYPE_LABEL.get(r.get("type"), r.get("type", ""))
+                    summ = rule_summary(r)
+                    lines.append("  %s [%s] %s%s" % (mark, tname, r.get("name", ""), (" — " + summ) if summ else ""))
+
+            lines.append("")
+            lines.append("【状态切换规则 · %d 条】" % len(s_rules))
+            if not s_rules:
+                lines.append("  （空）")
+            else:
+                for r in s_rules:
+                    mark = "✓" if r.get("enabled", True) else "×"
+                    fb = "（兜底）" if r.get("is_fallback") else ""
+                    lines.append("  %s %s%s → %s" % (mark, r.get("name", ""), fb, r.get("status", "")))
+
+            lines.append("")
+            lines.append("【提醒规则 · %d 条】" % len(m_rules))
+            if not m_rules:
+                lines.append("  （空）")
+            else:
+                for r in m_rules:
+                    mark = "✓" if r.get("enabled", True) else "×"
+                    snd = "有提示音" if r.get("play_sound", False) else "静音"
+                    lines.append("  %s %s（%s，冷却 %g 分钟）" % (
+                        mark, r.get("name", ""), snd, float(r.get("cooldown_minutes", 10))
+                    ))
+
+        self.preview_text.config(state="normal")
+        self.preview_text.delete("1.0", "end")
+        self.preview_text.insert("1.0", "\n".join(lines))
+        self.preview_text.config(state="disabled")
+
+    def activate_profile(self, pid):
+        if not pid:
+            return False
+        self._flush_editors()
+        active_id, _items = self.config.list_rule_profiles()
+        if pid == active_id:
+            self._hint("该配置文件已处于激活状态", FG_DIM)
+            return False
+        prof = self.config.activate_rule_profile(pid)
+        self.refresh(select_id=prof["id"])
+        if callable(self.on_profile_changed):
+            self.on_profile_changed(activated=True)
+        self._hint("已切换到配置文件「%s」" % prof["name"], OK)
+        return True
+
+    def _on_activate(self):
+        pid = self._selected_profile_id()
+        if not pid:
+            self._hint("请先选择一个配置文件", WARN)
+            return
+        try:
+            self.activate_profile(pid)
+        except Exception as exc:
+            self._hint("激活失败：%s" % exc, ERR)
+
+    def _on_create(self):
+        self._flush_editors()
+        dlg = _ProfileCreateDialog(self, default_name=self.config._unique_profile_name("新配置"))
+        self.wait_window(dlg)
+        if not dlg.result:
+            return
+        try:
+            created = self.config.create_rule_profile(
+                dlg.result["name"],
+                template=dlg.result["template"],
+                activate=dlg.result["activate"],
+            )
+            self.refresh(select_id=created["id"])
+            if callable(self.on_profile_changed):
+                self.on_profile_changed(activated=bool(dlg.result["activate"]))
+            self._hint(
+                "已创建%s配置文件「%s」" % ("并激活" if dlg.result["activate"] else "", created["name"]),
+                OK,
+            )
+        except Exception as exc:
+            self._hint("创建失败：%s" % exc, ERR)
+
+    def _on_duplicate(self):
+        pid = self._selected_profile_id()
+        if not pid:
+            self._hint("请先选择要复制的配置文件", WARN)
+            return
+        self._flush_editors()
+        try:
+            dup = self.config.duplicate_rule_profile(pid)
+            self.refresh(select_id=dup["id"])
+            if callable(self.on_profile_changed):
+                self.on_profile_changed(activated=False)
+            self._hint("已复制为「%s」" % dup["name"], OK)
+        except Exception as exc:
+            self._hint("复制失败：%s" % exc, ERR)
+
+    def _on_rename(self):
+        pid = self._selected_profile_id()
+        if not pid:
+            self._hint("请先选择要重命名的配置文件", WARN)
+            return
+        cur = self.config.get_rule_profile(pid)
+        if cur is None:
+            return
+        dlg = _ProfileRenameDialog(self, cur["name"])
+        self.wait_window(dlg)
+        if not dlg.result or dlg.result == cur["name"]:
+            return
+        try:
+            updated = self.config.rename_rule_profile(pid, dlg.result)
+            self.refresh(select_id=updated["id"])
+            if callable(self.on_profile_changed):
+                self.on_profile_changed(activated=False)
+            self._hint("已重命名为「%s」" % updated["name"], OK)
+        except Exception as exc:
+            self._hint("重命名失败：%s" % exc, ERR)
+
+    def _on_delete(self):
+        pid = self._selected_profile_id()
+        if not pid:
+            self._hint("请先选择要删除的配置文件", WARN)
+            return
+        self._flush_editors()
+        active_id, items = self.config.list_rule_profiles()
+        if len(items) <= 1:
+            self._hint("至少需要保留一套配置文件，无法删除", WARN)
+            return
+        idx = next((i for i, p in enumerate(items) if p["id"] == pid), None)
+        if idx is None:
+            return
+        target = items[idx]
+        if pid == active_id:
+            remaining = [p for p in items if p["id"] != pid]
+            next_prof = remaining[min(idx, len(remaining) - 1)]
+            confirm_msg = (
+                "配置文件「%s」当前正在使用。\n"
+                "删除后将自动切换到「%s」，且原规则不可恢复。\n\n确定要删除吗？"
+                % (target["name"], next_prof["name"])
+            )
+        else:
+            confirm_msg = (
+                "确定要永久删除配置文件「%s」吗？\n"
+                "删除后其中保存的雷达、状态切换和提醒规则将无法恢复。"
+                % target["name"]
+            )
+        if not messagebox.askyesno("确认删除配置文件", confirm_msg, parent=self):
+            return
+        try:
+            removed, active_now, switched = self.config.delete_rule_profile(pid)
+            self.refresh(select_id=active_now["id"])
+            if callable(self.on_profile_changed):
+                self.on_profile_changed(activated=switched)
+            if switched:
+                self._hint("已删除「%s」，并切换到「%s」" % (removed["name"], active_now["name"]), OK)
+            else:
+                self._hint("已删除配置文件「%s」" % removed["name"], OK)
+        except Exception as exc:
+            self._hint("删除失败：%s" % exc, ERR)
+
+    def _on_move(self, delta):
+        pid = self._selected_profile_id()
+        if not pid:
+            return
+        if self.config.move_rule_profile(pid, delta):
+            self.refresh(select_id=pid)
+
+    def _on_export(self):
+        pid = self._selected_profile_id()
+        if not pid:
+            self._hint("请先选择要导出的配置文件", WARN)
+            return
+        self._flush_editors()
+        prof = self.config.get_rule_profile(pid)
+        if prof is None:
+            return
+        safe_name = re.sub(r'[\\/:*?"<>|]+', "_", prof["name"]).strip() or "profile"
+        path = filedialog.asksaveasfilename(
+            parent=self,
+            title="导出配置文件",
+            defaultextension=".json",
+            initialfile="vrc-profile-%s-%s.json" % (safe_name, time.strftime("%Y%m%d")),
+            filetypes=[("JSON 配置文件", "*.json"), ("所有文件", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            payload = self.config.export_rule_profile(pid)
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+            self._hint("已导出配置文件「%s」" % prof["name"], OK)
+        except Exception as exc:
+            self._hint("导出失败：%s" % exc, ERR)
+
+    def _on_import(self):
+        path = filedialog.askopenfilename(
+            parent=self,
+            title="导入配置文件",
+            filetypes=[("JSON 配置文件", "*.json"), ("所有文件", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError) as exc:
+            self._hint("导入失败：无法读取文件（%s）" % exc, ERR)
+            return
+        try:
+            created, skipped = self.config.import_rule_profile(data)
+            self.refresh(select_id=created["id"])
+            if callable(self.on_profile_changed):
+                self.on_profile_changed(activated=False)
+            note = "（跳过无效规则 %d 条）" % skipped if skipped else ""
+            self._hint("已导入为新配置文件「%s」%s" % (created["name"], note), OK)
+        except Exception as exc:
+            self._hint("导入失败：%s" % exc, ERR)

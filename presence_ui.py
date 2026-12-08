@@ -1237,6 +1237,44 @@ class PresenceTab(ttk.Frame):
         if self._reminder_cond_editor is not None:
             self._reminder_cond_editor.refresh_radar_choices()
 
+    def reload_from_config(self):
+        """切换配置文件后彻底刷新状态规则、提醒规则列表与编辑表单。"""
+        if self._wb_after:
+            try:
+                self.after_cancel(self._wb_after)
+            except Exception:
+                pass
+            self._wb_after = None
+        self._pending_wb.clear()
+        if getattr(self.engine, "_demo_reminder_rules", None) is not None:
+            self.engine._demo_reminder_rules = None
+        self._selected_status_id = None
+        self._selected_reminder_id = None
+
+        self._reload_status_tree()
+        s_children = self.status_tree.get_children()
+        if s_children:
+            self.status_tree.selection_set(s_children[0])
+            self._on_select_status_rule()
+        else:
+            self._status_cond_editor = None
+            for w in self.status_form_holder.winfo_children():
+                w.destroy()
+
+        self._reload_reminder_tree()
+        r_children = self.reminder_tree.get_children()
+        if r_children:
+            self.reminder_tree.selection_set(r_children[0])
+            self._on_select_reminder_rule()
+        else:
+            self._reminder_cond_editor = None
+            for w in self.reminder_form_holder.winfo_children():
+                w.destroy()
+
+        self.refresh_radar_rules()
+        self.engine.reload_settings()
+        self.refresh_live()
+
     def _on_destroy(self, event=None):
         if event is None or event.widget is self:
             self._cancel_afters()

@@ -2013,11 +2013,16 @@ def test_mainwindow_tabs():
         matcher = Matcher(cfg, cache, api=None)
         win = MainWindow(root, cfg, matcher, apply_hooks=[matcher.reload_settings])
         top_tabs = [win.notebook.tab(t, "text").strip() for t in win.notebook.tabs()]
-        check("顶层包含三大标签页(雷达/状态切换/通用设置)", top_tabs == ["雷达", "状态切换", "通用设置"], repr(top_tabs))
+        check("顶层包含四大标签页(雷达/状态切换/配置文件/通用设置)",
+              top_tabs == ["雷达", "状态切换", "配置文件", "通用设置"], repr(top_tabs))
+        check("主窗口标题标出当前激活配置文件名",
+              "[默认]" in win.top.title(), repr(win.top.title()))
         radar_tabs = [win.radar_notebook.tab(t, "text").strip() for t in win.radar_notebook.tabs()]
         check("雷达子页包含 规则/房间/插件/雷达设置", radar_tabs == ["规则", "房间", "插件", "雷达设置"], repr(radar_tabs))
         win.select_tab("presence")
         check("select_tab 支持切换到状态切换页", win.notebook.index(win.notebook.select()) == 1)
+        win.select_tab("profiles")
+        check("select_tab 支持切换到配置文件页", win.notebook.index(win.notebook.select()) == 2)
         win.radar_settings_tab.vars[("radar", "enabled")].set(False)
         win.radar_settings_tab._on_radar_toggle()
         check("取消勾选启用雷达即时写入配置并更新 matcher", cfg.get("radar", "enabled") is False and matcher.radar_enabled is False)
@@ -2593,6 +2598,174 @@ def test_encounter_tracking():
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def test_rule_profiles():
+    print("== 多套规则配置文件管理（新建/复制/重命名/删除确认/激活/导入导出/标题联动） ==")
+    import json
+    import tkinter as tk
+    from unittest.mock import patch
+    import theme
+    from main_window import MainWindow
+    from presence_osc import PresenceOSC
+    from presence_engine import PresenceEngine
+
+    tmpdir = tempfile.mkdtemp()
+    try:
+        # 1. 老配置无 rule_profiles 字段 -> 自动迁移为「默认」且保留原规则
+        cfg_path = os.path.join(tmpdir, "config.json")
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump({
+                "cookies": {"auth": "secret_cookie_val"},
+                "ui": {"alpha": 0.77},
+                "llm": {"api_key": "sk-keep-me"},
+                "radar": {"enabled": True},
+                "rules": [{"id": "r-old", "name": "旧雷达规则", "type": "keyword", "keywords": ["老规则"], "enabled": True}],
+                "presence": {
+                    "auto_switch_enabled": True,
+                    "voice_threshold": 0.12,
+                },
+            }, f, ensure_ascii=False)
+
+        cfg = config_mod.Config(cfg_path)
+        active_id, items = cfg.list_rule_profiles()
+        check("旧配置自动迁移出默认配置文件", len(items) == 1 and items[0]["name"] == "默认" and items[0]["id"] == active_id)
+        check("默认配置文件包含原有雷达规则",
+              len(items[0]["rules"]) == 1 and items[0]["rules"][0]["name"] == "旧雷达规则")
+
+        # 2. 新建（空白 / 默认）、复制、重命名、排序
+        p_blank = cfg.create_rule_profile("挂机模式", template="blank", activate=False)
+        check("新建空白配置文件：雷达与提醒规则为空，仅保留状态兜底规则",
+              len(p_blank["rules"]) == 0 and len(p_blank["status_rules"]) == 1
+              and p_blank["status_rules"][0].get("is_fallback") is True
+              and len(p_blank["reminder_rules"]) == 0, repr(p_blank))
+
+        p_dup = cfg.duplicate_rule_profile(active_id)
+        check("复制配置文件自动生成副本名称且内容一致",
+              p_dup["name"] == "默认 副本" and len(p_dup["rules"]) == 1 and p_dup["rules"][0]["name"] == "旧雷达规则")
+
+        p_renamed = cfg.rename_rule_profile(p_dup["id"], "活动房方案")
+        check("重命名配置文件生效", p_renamed["name"] == "活动房方案")
+
+        # 3. 激活切换：仅替换三类规则，绝不改动其他设置；切换前自动保存原配置改动
+        cfg.set([{"id": "r-a1", "name": "默认编辑后的规则", "type": "keyword", "keywords": ["A1"], "enabled": True}], "rules")
+        cfg.activate_rule_profile(p_blank["id"])
+        check("激活空白配置后生效的雷达与提醒规则清空",
+              len(cfg.rules) == 0 and len(cfg.get("presence", "reminder_rules")) == 0)
+        check("激活切换不影响 Cookie / UI / LLM / Presence 非规则设置",
+              cfg.get("cookies", "auth") == "secret_cookie_val"
+              and cfg.get("ui", "alpha") == 0.77
+              and cfg.get("llm", "api_key") == "sk-keep-me"
+              and cfg.get("presence", "auto_switch_enabled") is True
+              and cfg.get("presence", "voice_threshold") == 0.12)
+
+        # 切回原默认配置，确认切换前的改动完好保存
+        cfg.activate_rule_profile(active_id)
+        check("切回原配置后完整恢复切换前编辑的规则",
+              len(cfg.rules) == 1 and cfg.rules[0]["name"] == "默认编辑后的规则", repr(cfg.rules))
+
+        # 4. 重载 Config 验证持久化
+        cfg_reloaded = config_mod.Config(cfg_path)
+        reloaded_active, reloaded_items = cfg_reloaded.list_rule_profiles()
+        check("配置文件列表与激活状态持久化落盘",
+              reloaded_active == active_id and [p["name"] for p in reloaded_items] == ["默认", "活动房方案", "挂机模式"],
+              repr([p["name"] for p in reloaded_items]))
+
+        # 5. 导出与导入配置文件（含插件规则无损往返）
+        cfg.rules.append({
+            "id": "r-plugin", "name": "插件测试", "type": "user_search",
+            "plugin_id": "user_search", "color": "#ffd700", "enabled": True,
+        })
+        cfg.save()
+        exported = cfg.export_rule_profile(active_id)
+        check("导出载荷包含三类规则且 kind=rule_profile",
+              exported["kind"] == "rule_profile" and len(exported["rules"]) == 2
+              and len(exported["status_rules"]) >= 1)
+        imported, bad_cnt = cfg.import_rule_profile(exported)
+        check("导入配置文件自动避重名且完整保留内置与插件规则",
+              imported["name"] == "默认 (2)" and len(imported["rules"]) == 2 and bad_cnt == 0,
+              repr((imported["name"], len(imported["rules"]), bad_cnt)))
+
+        # 6. 删除保护：至少保留 1 套；删除激活配置自动切换到相邻配置
+        cfg.delete_rule_profile(imported["id"])
+        check("移动排序生效", cfg.move_rule_profile(p_blank["id"], -1) is True)
+
+        # 7. UI 联动：主窗口标题、切换刷新雷达与状态页、删除二次确认
+        root = tk.Tk()
+        root.withdraw()
+        win = None
+        try:
+            theme.init_scaling(root)
+            theme.apply_dark_style(root)
+            root.update()
+            cache = CacheStore(os.path.join(tmpdir, "cache.db"))
+            matcher = Matcher(cfg, cache, api=None)
+            osc = PresenceOSC(voice_threshold=0.05)
+            engine = PresenceEngine(cfg, osc, matcher=matcher, api=None, sound_fn=lambda: None)
+            win = MainWindow(root, cfg, matcher, apply_hooks=[matcher.reload_settings], presence_engine=engine)
+            root.update()
+
+            check("初始主窗口标题显示 [默认]", win.top.title() == "VRC 社交助手 · [默认]", repr(win.top.title()))
+
+            # 激活「挂机模式」（空白配置）
+            win.profiles_tab.activate_profile(p_blank["id"])
+            root.update()
+            check("激活配置后主窗口标题实时更新为 [挂机模式]",
+                  win.top.title() == "VRC 社交助手 · [挂机模式]", repr(win.top.title()))
+            check("激活空白配置后雷达规则列表与提醒规则列表同步清空",
+                  len(win.rule_editor.tree.get_children()) == 0
+                  and len(win.presence_tab.reminder_tree.get_children()) == 0)
+
+            # 重命名当前激活配置 -> 标题同步更新
+            cfg.rename_rule_profile(p_blank["id"], "深夜挂机")
+            win.profiles_tab.refresh(select_id=p_blank["id"])
+            win._on_profile_changed(activated=False)
+            check("重命名当前激活配置后主窗口标题同步更新",
+                  win.top.title() == "VRC 社交助手 · [深夜挂机]", repr(win.top.title()))
+
+            # 删除二次确认：点「否」不删，点「是」删掉并自动切到剩余配置 + 更新标题
+            win.profiles_tab.tree.selection_set(p_blank["id"])
+            win.profiles_tab._on_select()
+            with patch("main_window.messagebox.askyesno", return_value=False) as mock_no:
+                win.profiles_tab._on_delete()
+            check("删除弹窗点取消时不删除配置文件",
+                  mock_no.called and cfg.get_rule_profile(p_blank["id"]) is not None)
+
+            with patch("main_window.messagebox.askyesno", return_value=True) as mock_yes:
+                win.profiles_tab._on_delete()
+            root.update()
+            check("删除当前激活配置并确认后自动切换并更新标题",
+                  mock_yes.called and cfg.get_rule_profile(p_blank["id"]) is None
+                  and "深夜挂机" not in win.top.title() and "VRC 社交助手 · [" in win.top.title(),
+                  repr(win.top.title()))
+
+            # 删到只剩 1 套时禁止继续删除
+            _, rem_items = cfg.list_rule_profiles()
+            for extra in rem_items[1:]:
+                cfg.delete_rule_profile(extra["id"])
+            win.profiles_tab.refresh()
+            with patch("main_window.messagebox.askyesno", return_value=True) as mock_last:
+                win.profiles_tab._on_delete()
+            check("仅剩最后一套配置时拒绝删除且不弹确认框",
+                  not mock_last.called and len(cfg.list_rule_profiles()[1]) == 1)
+        finally:
+            if win is not None:
+                try:
+                    win.top.destroy()
+                except Exception:
+                    pass
+            try:
+                for aid in root.tk.call("after", "info"):
+                    try:
+                        root.after_cancel(aid)
+                    except Exception:
+                        pass
+                root.update()
+            except Exception:
+                pass
+            root.destroy()
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def run():
     print("开始自检（不联网、不依赖 VRChat）\n")
     test_log_parsing()
@@ -2605,6 +2778,7 @@ def run():
     test_encounter_tracking()
     test_extract_json()
     test_config_backup()
+    test_rule_profiles()
     test_data_dir_properties()
     test_data_dir_migration()
     test_presence_osc_and_api_status()

@@ -1,135 +1,122 @@
-# VRC 社交助手（VRC Social Assistant）
+<p align="center">
+  <strong>English</strong> · <a href="./README.zh.md">中文</a> · <a href="./README.ja.md">日本語</a> · <a href="./README.ko.md">한국어</a>
+</p>
 
-面向 VRChat 玩家的桌面双功能社交辅助工具（**不依赖任何网络抓包或解密**，仅使用 VRChat 官方日志、OSCQuery 与 Web API）：
+# VRC Social Assistant
 
-1. **雷达（Profile 雷达）**：进入 VRChat 实例时自动扫描房间内玩家的资料（bio、外部链接、信任等级、共同好友等），按预设规则与插件筛选，在**深色小悬浮窗**中展示命中玩家。
-2. **状态切换（自动状态灯 & 开口提醒）**：通过 OSCQuery 监听本机麦克风说话与闭麦/AFK 状态，结合房间人数、好友在场情况与雷达命中，自动切换 VRChat 在线状态灯与状态文字（例如：*没人聊天时设为 `join me` 让好友过来，已经在聊时切为 `ask me` 避免加塞*），并在长时间未开口或单人实例时通过悬浮窗高亮与轻提示音提醒。
+A desktop social companion for VRChat players (**no packet sniffing or memory tampering** — uses only official VRChat logs, OSCQuery, and the VRChat Web API):
 
-> **安全默认值**：**「自动切换状态」默认关闭**（需用户在「状态切换」面板手动开启），避免初次运行误改个人状态；「启用提醒」默认开启。
+1. **Radar (Profile Radar)**: Automatically scans player profiles in your current VRChat instance (bio, external links, languages, trust rank, mutual friends, encounter history, etc.), matches them against your rules and plugins, and displays matching players in a **compact dark in-game overlay**.
+2. **Status & Reminders (Auto Status Light & Speaking Reminders)**: Listens to your microphone voice activity, MuteSelf, and AFK parameters via OSCQuery, combines them with room population, friends in room, and radar matches to automatically switch your VRChat status and status text (e.g., *set to `join me` when idle so friends can join, switch to `ask me` when actively chatting*), and flashes subtle reminders when you've been silent for too long or alone in an instance.
 
-日志解析格式参考了 [VRCX](https://github.com/vrcx-team/VRCX)（`Dotnet/LogWatcher.cs`）。
+> **Safe defaults**: **Auto-switch status is OFF by default** (enable it manually in the *Status* tab) so your VRChat status is never changed unexpectedly on first launch; **Reminders** are enabled by default.
 
-## 界面总览
+Log parsing format references [VRCX](https://github.com/vrcx-team/VRCX) (`Dotnet/LogWatcher.cs`).
 
-- **悬浮窗（游戏内用）**：无边框深色小窗，大小随内容自动伸缩：
-  - **顶部标题栏**：可拖动，`–` 一键折叠（折叠后隐藏雷达列表与底部栏，仅在标题栏下方保留一条当前状态灯颜色的细线），`⚙` 打开主面板；
-  - **雷达命中列表**（在「雷达设置」中取消勾选“启用雷达”后隐藏）：小头像 + 昵称 + 彩色规则标签（悬停看命中理由，单击看完整简介与共同好友详情）；
-  - **底部状态/提醒栏**（自动切换与提醒同时关闭时自动隐藏）：显示当前状态灯颜色与规则描述；**触发提醒时整条底部栏转为醒目琥珀色高亮闪烁提示（30 秒后自动恢复）**；单击直接打开主面板「状态切换」页；
-  - **右键菜单**：打开主面板 / 折叠展开 / 暂停自动切换 30 分钟 / 恢复自动切换 / 窗口置顶 / 透明度（100%~70%）/ 退出；
-  - 未保存过位置时始终贴屏幕右上角，拖动后的位置会自动记住。
-- **主面板（配置用）**：**关闭主窗口即退出整个程序**（悬浮窗一并关闭）。所有更改**即时生效并自动保存**，无保存按钮：
-  - **雷达**：内置四个子页——`规则`（可视化规则编辑器 + 搜人排除）、`房间`（当前实例全部玩家及检测状态）、`插件`（内置插件开关）、`雷达设置`（启用雷达总开关、LLM 接口、扫描参数、缓存清理、雷达规则导入/导出）；
-  - **状态切换**：顶部常驻实时状态面板（状态灯、当前命中规则、保持剩余时间、VRChat/OSC/说话检测/Cookie 状态、暂停/恢复按钮、自动切换开关、最短切换间隔、状态规则导入/导出），下方包含两个子页——`状态规则` 与 `切换记录`（最近 50 条状态变更与原因）；
-  - **提醒**：独立顶层选项卡，顶部提供提醒总开关、启用规则计数、VRChat/OSC/说话检测指示条与提醒规则导入/导出，下方直接管理提醒规则列表与实时触发条件；
-  - **配置文件**：多套规则方案管理（雷达规则 / 状态规则 / 提醒规则）；
-  - **通用设置**：VRChat Cookie（含一键测试）、悬浮窗外观（透明度/头像/置顶/单列最大行数/每人标签行数）、OSC 说话阈值、数据目录打开与配置备份。
+<p align="center">
+  <img src="./docs/images/screenshot-en.png" alt="VRC Social Assistant (English)" width="820" />
+</p>
 
-**高 DPI 适配**：程序启动时自动声明 DPI 感知并按系统缩放系数放大全部界面尺寸，高分屏下原生清晰不发糊。
+## Interface Overview
 
-## 工作原理
+- **Overlay (In-game HUD)**: Frameless dark window that auto-resizes to its content:
+  - **Title bar**: Draggable; click `–` to collapse into a thin status-colored bar, `⚙` to open the main window.
+  - **Radar match list** (hidden when *Enable Radar* is turned off in *Radar Settings*): Avatar + display name + colored rule tags (hover for match reasons, click for full bio, profile languages, encounter counts, and mutual friends).
+  - **Status / Reminder footer** (auto-hidden when both Auto-switch and Reminders are off): Displays the active status color and rule text; **flashes amber for 30 seconds when a reminder triggers**; click to jump directly to the *Status* or *Reminders* tab.
+  - **Right-click menu**: Open Main Window / Collapse / Pause Auto-Switch 30 min / Resume Auto-Switch / Always on Top / Opacity (100%–70%) / Quit.
+  - Anchors to the top-right corner by default and remembers your position after dragging.
+- **Main Window (Configuration)**: **Closing the main window exits the entire app** (along with the overlay). All edits **apply immediately and auto-save** with no Save button:
+  - **Radar**: Four sub-tabs — *Rules* (visual rule editor with live preview), *Room* (all players in the current instance, status, encounters), *Plugins* (built-in & external plugin management), and *Radar Settings* (master toggle, LLM API, rate limits, cache clearing, rule import/export).
+  - **Status**: Live status overview (status light, matched rule, hold timer, VRChat/OSC/Voice/Cookie indicators, Pause/Resume, Auto-switch toggle, minimum switch interval, import/export) plus *Status Rules* and *History* (last 50 transitions).
+  - **Reminders**: Dedicated top-level tab with reminder master toggle, enabled rule counter, VRChat/OSC/Voice indicators, import/export, and live condition evaluation.
+  - **Profiles**: Manage multiple rule presets (Radar / Status / Reminders) without affecting Cookies, Overlay appearance, or LLM settings.
+  - **General**: VRChat Cookie (with one-click test), Overlay appearance (opacity, avatars, topmost, max rows per column, tag lines per user), OSC voice threshold, data folder shortcut, and manual backup.
+  - **Multi-language Switcher**: Top-right globe icon + dropdown supporting **English / 中文 / 日本語 / 한국어**. On first launch, the app automatically matches your OS display language (falling back to English if unsupported) and initializes built-in default rules in that language. Switching languages later updates the entire UI immediately without overwriting your saved rules.
+
+**High-DPI Ready**: Automatically declares Per-Monitor DPI awareness on Windows and scales all UI widgets and icons cleanly.
+
+## How It Works
 
 ```
-VRChat 日志文件 ──► LogTailer(线程) ──► Matcher(线程) ──┬─► 悬浮窗（雷达命中）
-                                                        │
-VRChat OSCQuery ──► PresenceOSC ──────► PresenceEngine ─┴─► 悬浮窗底部栏 / VRChat API 改状态
+VRChat Output Log ──► LogTailer (thread) ──► Matcher (thread) ──┬─► Overlay (Radar matches)
+                                                                │
+VRChat OSCQuery   ──► PresenceOSC        ──► PresenceEngine   ──┴─► Overlay Footer / VRChat Status API
 ```
 
-1. **雷达流水线**：自动搜索 VRChat 新旧版日志目录（`%USERPROFILE%\AppData\LocalLow\VRChat\VRChat\output_log_*.txt` 及 `Output Log\` 子目录），解析进房/加人/离房事件并调 `/profile/{userId}` 获取资料（默认限流 2 请求/秒，简介缓存 4 小时，LLM 按块并发并按 `规则+uid+bio哈希` 缓存）。
-2. **OSCQuery 语音与状态感知（支持与 Yakutan 共存）**：
-   - 使用 `vrchat_oscquery` + `zeroconf` 向系统注册独立服务 `VRCSocialAssistant`，**绝不直接占用 UDP 9001 端口**，因此可以与 Yakutan 等同样基于 OSCQuery 的程序同时运行不冲突；
-   - 接收 VRChat 内置头像参数：`/avatar/parameters/Voice`、`/avatar/parameters/MuteSelf`、`/avatar/parameters/AFK`；
-   - 启动时通过 `_oscjson._tcp.local.` 自动发现 `VRChat-Client-*` 读取 `MuteSelf` / `AFK` 初始值；
-   - **前提条件**：请在 VRChat 游戏内动作菜单（Action Menu → Options → OSC）确认开启 **Enabled**；如果 VRChat 正在运行但长时间收不到任何 OSC 消息，界面与悬浮窗都会给出明确警告提示。
-3. **状态切换防误改与防抖保护**：
-   - **保持时间（`hold_seconds`）**：如「聊天中」默认保持 60 秒，仅更高优先级规则（位置更靠上，如 AFK）能立即抢占；
-   - **最短切换间隔**：默认至少间隔 60 秒才发送一次 `PUT /users/{userId}`，且 `statusDescription` 自动按 VRChat 上限截断至 32 字符；
-   - **防手动覆盖**：每次准备切换前及运行期间每 ~2 分钟通过 `GET /auth/user` 校验远端状态；若发现用户在游戏/网页手动改了状态，立即自动暂停并写入「切换记录」，直到远端状态改回一致或用户点击「恢复自动切换」；
-   - **一键暂停**：支持在主面板或悬浮窗右键菜单暂停自动切换 30 分钟。
+1. **Radar Pipeline**: Automatically discovers VRChat logs (`%USERPROFILE%\AppData\LocalLow\VRChat\VRChat\output_log_*.txt` and the legacy `Output Log\` subfolder), tracks instance/player events, and fetches profiles via `/profile/{userId}` (default rate limit of 8 req/s, 4-hour profile cache, batched LLM calls cached by `rule + uid + bio hash`).
+2. **OSCQuery Voice & State Sensing (Coexists with Yakutan, etc.)**:
+   - Registers an independent `VRCSocialAssistant` service via `vrchat_oscquery` + `zeroconf` — **never hard-binds UDP port 9001**, so it runs smoothly alongside other OSCQuery apps.
+   - Listens to built-in VRChat avatar parameters: `/avatar/parameters/Voice`, `/avatar/parameters/MuteSelf`, `/avatar/parameters/AFK`.
+   - **Prerequisite**: Make sure OSC is enabled in VRChat (*Action Menu → Options → OSC → Enabled*). Clear warnings are shown in both the main window and overlay if VRChat is running without OSC/Voice traffic.
+3. **Anti-Flicker & Manual Override Protection**:
+   - **Hold time (`hold_seconds`)**: e.g., *Chatting* holds for 60 seconds by default; only a higher-priority rule above it (such as *AFK*) can preempt immediately.
+   - **Minimum switch interval**: Defaults to 60 seconds between `PUT /users/{userId}` updates; `statusDescription` is automatically truncated to VRChat's 32-character limit.
+   - **Manual override detection**: Polls `GET /auth/user` before switching and every ~2 minutes. If you manually change your status in-game or on the web, auto-switching pauses automatically until the remote status matches again or you click *Resume Auto-Switch*.
+   - **One-click pause**: Pause auto-switching for 30 minutes from either the main window or the overlay context menu.
 
-## 状态切换规则与条件说明
+## Radar Rule Types (6 Built-in + Plugins)
 
-### 14 种内置触发条件（同一规则内全部满足才命中）
-
-| 分类 | 条件 | 说明 |
+| Type | Key Fields | Description |
 | --- | --- | --- |
-| 说话 | 距上次开口（分钟） | `>= / > / = / <= / <` 指定分钟数（正在说话时为 0） |
-| 说话 | 最近 N 分钟说话（秒） | 最近 N 分钟内累计有效开口秒数（需 `Voice > 阈值` 且未闭麦） |
-| 说话/OSC | AFK 状态 | `是 / 否`（未收到 AFK 时默认视为否） |
-| 说话/OSC | 游戏内闭麦（MuteSelf） | `是 / 否` |
-| 说话/OSC | OSC 在线 | 当前是否能收到 VRChat 的 OSC 数据 |
-| 房间 | 房间人数 | 实例内总人数（含自己） |
-| 房间 | 实例类型 | `public / friends+ / friends / invite+ / invite / group / 未知` |
-| 房间 | 世界名包含 | 不区分大小写的子串匹配 |
-| 房间 | 当前实例停留时间（分钟） | 从进入当前实例起算 |
-| 社交 | 房间内好友数 | 实例内你的 VRChat 好友数量（启用该条件时会自动按需拉取好友列表） |
-| 社交 | 特定玩家在房（搜索选人） | 可选“任一在房”或“全部在房”，支持复用排除规则的搜索选人弹窗 |
-| 雷达 | 雷达命中人数 | 满足“任一规则”或“指定某条雷达规则”的当前房内命中人数 |
-| 时间 | 时间段 | `HH:MM ~ HH:MM`，自动支持跨午夜区间（如 `22:00 ~ 06:00`） |
-| 时间 | 星期几 | 勾选周一至周日 |
+| Keyword | `keywords`, `mode`, `fields` | Match any / match all (case-insensitive) across Bio, Links, Name, Pronouns, Status Text, or Tags |
+| Regex | `pattern`, `fields` | Case-insensitive regex with built-in live test box |
+| Language | `languages`, `mode` | Filter by profile spoken languages (match any / match all); language list syncs from public `GET /api/1/config` |
+| AI | `prompt` | Natural-language criteria evaluated via any OpenAI-compatible LLM |
+| Exclude | `exclude_self`, `exclude_friends`, `users` | Hide matched players from overlay results (with player search picker) |
+| Mutuals | `operator`, `count`, `limit_users` | Match by mutual friend count (cached 24h); supports `{count}` placeholder in rule name |
 
-### 文本占位符
+## Status & Reminder Conditions (14 Built-in)
 
-状态规则的 **VRChat 状态文字**（最多 32 字）、**悬浮窗文字** 与提醒规则的 **提醒文字** 支持以下占位符：
+All conditions inside a single rule must match (logical AND):
 
-- `{idle_min}`：距离上次开口的整数分钟数
-- `{players}`：当前房间人数
-- `{friends}`：当前房间内好友数
-- `{rule}`：当前规则名
-- `{radar_matches}`：当前雷达命中的玩家名（最多显示前 3 人，超出显示 `等N人`）
+| Category | Condition | Description |
+| --- | --- | --- |
+| Speech | Silence duration | `>= / > / = / <= / <` minutes since last speech (`0` while speaking) |
+| Speech | Speech in last N min | Cumulative speaking seconds in the last N minutes (`Voice > threshold` and unmuted) |
+| Game | AFK state | `Yes / No` (defaults to `No` if unreceived) |
+| Game | Muted in-game (`MuteSelf`) | `Yes / No` |
+| Game | OSC online | Whether VRChat OSC messages are being received |
+| Room | Players in room | Total players in the instance (including yourself) |
+| Room | Instance type | `public / friends+ / friends / invite+ / invite / group / unknown` |
+| Room | World name contains | Case-insensitive substring match |
+| Room | Time in room | Minutes spent in the current instance |
+| Friends | Friends in room | Number of your VRChat friends in the instance |
+| Friends | Specific players in room | Any / all selected players present (via player search dialog) |
+| Radar | Radar matches | Count of players matching any rule or a specific radar rule |
+| Time | Time range | `HH:MM ~ HH:MM` (supports overnight ranges like `22:00 ~ 06:00`) |
+| Time | Days of week | Select any combination of Mon–Sun |
 
-### 默认规则
+**Text Placeholders**: `{idle_min}`, `{players}`, `{friends}`, `{rule}`, `{radar_matches}`.
 
-- **状态规则**（从上到下优先匹配，末尾兜底规则不可删除/禁用）：
-  1. **AFK**：`AFK = 是` → 状态 `不改`，悬浮窗显示 `AFK`
-  2. **聊天中**：`最近 3 分钟说话 >= 5 秒` → 状态 `ask me（黄）`，状态文字 `聊天中`，保持 `60` 秒
-  3. **兜底（闲着）**：无条件兜底 → 状态 `join me（蓝）`，状态文字 `闲着，来找我玩`，悬浮窗显示 `闲着 · {idle_min} 分钟没开口`
-- **提醒规则**（上升沿触发 + 独立冷却）：
-  1. **长时间未开口**：`距上次开口 >= 10 分钟` 且 `AFK = 否` 且 `房间人数 >= 2` → 提醒 `{idle_min} 分钟没开口了`（勾选“有雷达命中时附带提示”，冷却 10 分钟）
-  2. **单人实例提醒**：`房间人数 <= 1` 且 `实例停留 >= 5 分钟` → 提醒 `这里只有你，考虑换个实例`（冷却 15 分钟）
-
-## 安装与运行
+## Installation & Usage
 
 ```bash
 pip install -r requirements.txt   # requests + Pillow + python-osc + zeroconf + vrchat_oscquery
-python main.py                    # 悬浮窗 + 主面板
-python main.py --demo             # 演示模式：假数据跑完整流程（雷达 + 状态切换 + 提醒），无需 Cookie/VRChat
-python main.py --console          # 无界面控制台模式
-python main.py --check            # 自检测试（离线，不联网、不连接真实 OSCQuery）
-python main.py --clear-llm-cache  # 清空 LLM 结果缓存
+python main.py                    # Overlay + Main Window
+python main.py --demo             # Demo mode with mock data (no Cookie or VRChat required)
+python main.py --console          # Headless console mode
+python main.py --check            # Run offline self-check test suite
+python main.py --clear-llm-cache  # Clear cached LLM results
 ```
 
-游戏建议用**无边框窗口**模式运行（独占全屏时悬浮窗无法置顶显示）。
+Run VRChat in **Borderless Windowed** mode so the overlay can stay on top.
 
-## 配置与数据迁移
+## Configuration & Cookie Setup
 
-- 默认配置与缓存目录位于 `%LOCALAPPDATA%\VRCSocialAssistant\`（包含 `config.json`、`cache.db`、头像缓存与 `backups/` 每日快照）。
-- **旧版自动迁移**：如果你之前使用过旧版「VRChat Profile 雷达」（数据位于 `%LOCALAPPDATA%\VRCProfileRadar\`），首次启动新版且新目录尚不存在时，会自动将旧目录完整复制到新目录（旧目录保留不删）。若复制失败会明确弹窗报错并中止启动，绝不会静默覆盖为空配置。
-- **防丢备份**：每次保存自动镜像 `backups/config-latest.json` 并保留最近 7 天每日快照，损坏或误删时自动恢复。
+- Default data directory: `%LOCALAPPDATA%\VRCSocialAssistant\` (`config.json`, `cache.db`, avatar cache, and `backups/`).
+- **Automatic backup & recovery**: Every save mirrors to `backups/config-latest.json` and keeps 7 daily snapshots, automatically recovering if `config.json` is deleted or corrupted.
+- **VRChat Cookie**: Log in at [vrchat.com](https://vrchat.com), press `F12 → Application → Cookies → https://vrchat.com`, copy `auth` (required) and `twoFactorAuth` (optional if 2FA is enabled) into *General* settings, then click *Test Cookie*. **Treat your Cookie like a password — never share it.**
 
-### Cookie 配置
+## Contributing & i18n Check Hook
 
-浏览器登录 [vrchat.com](https://vrchat.com) 后，按 F12 → 应用(Application) → Cookie → `https://vrchat.com`：
+This repository includes a Git pre-commit hook that verifies translation completeness and placeholder consistency across `locales/{en,zh,ja,ko}.json` and all Python `t("...")` calls:
 
-- 复制 `auth` 的值 → 通用设置页的 `auth` 输入框（必填）
-- 开了两步验证的话，再复制 `twoFactorAuth`（没开可留空）
+```bash
+git config core.hooksPath .githooks
+python scripts/check_i18n.py
+```
 
-通用设置页点击「测试 Cookie」可验证是否有效。**Cookie 等同账号凭证，不要泄露给任何人。**
+## Notes
 
-## 雷达规则类型（六种 + 插件）
-
-| 类型 | 字段 | 说明 |
-| --- | --- | --- |
-| 关键词 | `keywords`、`mode`、`fields` | `mode`: 命中任一 / 全部命中；匹配不区分大小写；`fields`: 简介 / 链接 / 昵称 / 代词 / 状态描述 / 标签 |
-| 正则 | `pattern`、`fields` | 常用 `-i` 忽略大小写已内置；表单里可填测试文本实时验证 |
-| 语言 | `languages`、`mode` | 按个人资料设置的语言筛选（`mode`: 命中任一 / 全部命中）；语言列表可从 VRChat 公开接口 `GET /api/1/config` 自动同步 |
-| AI判断 | `prompt` | 自然语言描述判断标准，发给兼容 OpenAI 的大模型逐人判断 |
-| 排除 | `exclude_self`、`exclude_friends`、`users` | 命中的玩家从悬浮窗结果中**剔除**（支持搜索选人加入名单） |
-| 共同好友 | `operator`、`count` | 玩家与 Cookie 账号的共同好友数量满足条件（结果按 24 小时缓存） |
-
-## 注意事项
-
-- 仅供个人学习与自用参考；使用 VRChat API 请遵守其[使用规范](https://hello.vrchat.com/)，默认限流已保守设置，请勿调高。
-- 状态切换不依赖任何抓包或内存修改，仅通过 VRChat 官方 OSCQuery 与用户自填 Cookie 的官方 Web API 工作。
-- **「自动切换状态」默认关闭**，开启前建议先在「状态切换」页确认实时 OSC 数据（Voice / MuteSelf / AFK）和预期规则命中情况正常。
-- 匹配结果只在本机悬浮窗展示，不会向其他玩家发送任何消息。
-
+- Intended for personal use and study. Please follow VRChat's [Terms of Service](https://hello.vrchat.com/) and keep API rate limits conservative.
+- All match results are shown locally on your overlay only; no messages are ever sent to other players.

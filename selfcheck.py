@@ -2040,7 +2040,7 @@ def test_presence_rules_and_engine():
 
 
 def test_mainwindow_tabs():
-    print("== 主面板五标签页（雷达 / 状态切换 / 提醒 / 配置文件 / 通用设置） ==")
+    print("== 主面板五标签页（雷达 / 状态切换 / 提醒 / 配置文件 / 通用设置）与工具栏换行 ==")
     import tkinter as tk
     import theme
     from main_window import MainWindow
@@ -2081,6 +2081,23 @@ def test_mainwindow_tabs():
         win.general_settings_tab.vars[("presence", "voice_threshold")].set("1.8")
         check("说话阈值超上限时自动钳位到 1.0", abs(float(cfg.get("presence", "voice_threshold")) - 1.0) < 1e-6)
 
+        # 规则页新增按钮自动换行（窄宽下折行且所有按钮均在容器宽度内、无裁剪）
+        root.update()
+        add_bar = win.rule_editor.add_bar
+        add_bar.relayout(width=360)
+        root.update_idletasks()
+        placed = [(int(w.place_info()["x"]), int(w.place_info()["y"]), w.winfo_reqwidth()) for w, _ in add_bar._items]
+        ys = {y for _, y, _ in placed}
+        all_inside = all(x >= 0 and x + rw <= 360 for x, _, rw in placed)
+        check("窄宽下规则新增按钮自动换行且全部按钮在可视范围内",
+              len(placed) >= 6 and len(ys) >= 2 and all_inside, repr(placed))
+        narrow_h = int(add_bar.cget("height"))
+        add_bar.relayout(width=1200)
+        root.update_idletasks()
+        wide_ys = {int(w.place_info()["y"]) for w, _ in add_bar._items}
+        wide_h = int(add_bar.cget("height"))
+        check("宽屏下规则新增按钮自动收拢为单行且高度收缩",
+              len(wide_ys) == 1 and narrow_h > wide_h, "%d -> %d" % (narrow_h, wide_h))
     finally:
         if win is not None:
             try:

@@ -80,6 +80,61 @@ def btn(parent, text, command, style="Tool.TButton"):
     return ttk.Button(parent, text=text, command=command, style=style, width=units + 2)
 
 
+class _FlowFrame(ttk.Frame):
+    """自动换行工具栏：按当前可用宽度将按钮排成一行或多行，不裁剪也不用滚动条。"""
+
+    def __init__(self, parent, hgap=4, vgap=4):
+        super().__init__(parent)
+        self._hgap = theme.px(hgap)
+        self._vgap = theme.px(vgap)
+        self._items = []
+        self._last_width = 0
+        self.bind("<Configure>", self._on_configure)
+
+    def add(self, widget, gap_before=0):
+        self._items.append((widget, theme.px(gap_before)))
+        return widget
+
+    def clear(self):
+        for w, _ in self._items:
+            w.destroy()
+        self._items.clear()
+        self._last_width = 0
+
+    def _on_configure(self, event=None):
+        width = event.width if event is not None else self.winfo_width()
+        if width <= 1 or width == self._last_width:
+            return
+        self._last_width = width
+        self.relayout(width)
+
+    def relayout(self, width=None):
+        if width is None:
+            width = self.winfo_width()
+        if width <= 1:
+            width = max(self.winfo_reqwidth(), theme.px(700))
+        x = 0
+        y = 0
+        row_h = 0
+        for w, extra_gap in self._items:
+            rw = w.winfo_reqwidth()
+            rh = w.winfo_reqheight()
+            step_x = (self._hgap + extra_gap) if x > 0 else 0
+            if x > 0 and x + step_x + rw > width:
+                x = 0
+                y += row_h + self._vgap
+                row_h = 0
+                step_x = 0
+            x += step_x
+            w.place(x=x, y=y)
+            x += rw
+            if rh > row_h:
+                row_h = rh
+        total_h = y + row_h if self._items else 0
+        if total_h > 0:
+            self.configure(height=total_h)
+
+
 def segmented(parent, options, var, on_change=None):
     """分段按钮（多选一）：比 ttk 单选框的选中态更醒目。options: [(文字, 值)]，var 为 StringVar。"""
     seg = tk.Frame(parent, bg=BORDER, padx=1, pady=1)
@@ -391,23 +446,20 @@ class RuleEditor(ttk.Frame):
         self._wb_after = None
         self.bind("<Destroy>", self._on_destroy, add="+")
 
-        bar = ttk.Frame(self)
-        bar.pack(fill="x", pady=(0, 6))
-        btn(bar, "＋关键词", lambda: self._add(KEYWORD)).pack(side="left")
-        btn(bar, "＋正则", lambda: self._add(REGEX)).pack(side="left", padx=(4, 0))
-        btn(bar, "＋语言", lambda: self._add(LANGUAGE)).pack(side="left", padx=(4, 0))
-        btn(bar, "＋AI", lambda: self._add(LLM)).pack(side="left", padx=(4, 0))
-        btn(bar, "＋排除", lambda: self._add(EXCLUDE)).pack(side="left", padx=(4, 0))
-        btn(bar, "＋共同好友", lambda: self._add(MUTUAL)).pack(side="left", padx=(4, 0))
-
-        self.plugin_btn_frame = ttk.Frame(bar)
-        self.plugin_btn_frame.pack(side="left", padx=(4, 0))
+        # 第 1 行：新增规则按钮区（自动换行，不裁剪、无滚动条）
+        self.add_bar = _FlowFrame(self, hgap=4, vgap=4)
+        self.add_bar.pack(fill="x", pady=(0, 4))
         self._refresh_plugin_buttons()
 
-        btn(bar, "复制", self._copy_rule).pack(side="left", padx=(12, 0))
-        btn(bar, "删除", self._delete).pack(side="left", padx=(4, 0))
-        btn(bar, "上移", lambda: self._move(-1)).pack(side="left", padx=(12, 0))
-        btn(bar, "下移", lambda: self._move(1)).pack(side="left", padx=(4, 0))
+        # 第 2 行：当前选中规则操作栏
+        action_bar = ttk.Frame(self)
+        action_bar.pack(fill="x", pady=(0, 6))
+        btn(action_bar, "复制", self._copy_rule).pack(side="left")
+        btn(action_bar, "删除", self._delete).pack(side="left", padx=(4, 0))
+        btn(action_bar, "上移", lambda: self._move(-1)).pack(side="left", padx=(12, 0))
+        btn(action_bar, "下移", lambda: self._move(1)).pack(side="left", padx=(4, 0))
+        self.rule_count_lbl = ttk.Label(action_bar, text="", style="Dim.TLabel")
+        self.rule_count_lbl.pack(side="right")
 
         columns = ("enabled", "name", "type", "summary")
         self.tree = ttk.Treeview(self, columns=columns, show="headings", height=7, selectmode="browse")
@@ -461,6 +513,12 @@ class RuleEditor(ttk.Frame):
             except Exception:
                 pass
 
+    def _update_rule_count(self):
+        if hasattr(self, "rule_count_lbl"):
+            rules = self._rules()
+            enabled_cnt = sum(1 for r in rules if r.get("enabled", True))
+            self.rule_count_lbl.config(text="共 %d 条（%d 启用）" % (len(rules), enabled_cnt))
+
     def _refresh_tree_item(self, rule):
         iid = rule.get("id")
         if iid and self.tree.exists(iid):
@@ -468,6 +526,7 @@ class RuleEditor(ttk.Frame):
             if tags and tags[0].startswith("c:"):
                 self.tree.tag_configure(tags[0], foreground=tags[0][2:])
             self.tree.item(iid, values=tree_values(rule, self.matcher), tags=tags)
+        self._update_rule_count()
 
     # ---- 列表 ----
 
@@ -495,6 +554,7 @@ class RuleEditor(ttk.Frame):
             self.tree.selection_set(selected)
         elif self.tree.get_children():
             self.tree.selection_set(self.tree.get_children()[0])
+        self._update_rule_count()
 
     def reload_from_config(self):
         """切换配置文件或导入规则后，彻底重建规则列表与右侧编辑表单。"""
@@ -516,16 +576,28 @@ class RuleEditor(ttk.Frame):
                 w.destroy()
 
     def _refresh_plugin_buttons(self):
-        if not hasattr(self, "plugin_btn_frame"):
+        if not hasattr(self, "add_bar"):
             return
-        for w in self.plugin_btn_frame.winfo_children():
-            w.destroy()
+        self.add_bar.clear()
+        builtin_specs = (
+            ("＋关键词", KEYWORD),
+            ("＋正则", REGEX),
+            ("＋语言", LANGUAGE),
+            ("＋AI", LLM),
+            ("＋排除", EXCLUDE),
+            ("＋共同好友", MUTUAL),
+        )
+        for label, rtype in builtin_specs:
+            self.add_bar.add(btn(self.add_bar, label, lambda t=rtype: self._add(t)))
         pm = getattr(self.matcher, "plugin_manager", None) if self.matcher else None
-        if not pm:
-            return
-        for rt in pm.get_available_rule_types():
-            name = rt.get("name") or "插件规则"
-            btn(self.plugin_btn_frame, "＋" + name, lambda t=rt: self._add_plugin_rule(t)).pack(side="left", padx=(2, 0))
+        if pm:
+            for idx, rt in enumerate(pm.get_available_rule_types()):
+                name = rt.get("name") or "插件规则"
+                self.add_bar.add(
+                    btn(self.add_bar, "＋" + name, lambda t=rt: self._add_plugin_rule(t)),
+                    gap_before=6 if idx == 0 else 0,
+                )
+        self.add_bar.relayout()
 
     def _add_plugin_rule(self, rt):
         rules = self._rules()
@@ -1090,7 +1162,7 @@ class RuleEditor(ttk.Frame):
 
                     try:
                         form.after(0, done)
-                    except tk.TclError:
+                    except (tk.TclError, RuntimeError):
                         pass
 
                 threading.Thread(target=worker, daemon=True, name="FetchLanguages").start()

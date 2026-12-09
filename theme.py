@@ -1,8 +1,9 @@
 """深色主题：颜色常量 + ttk 样式（基于 clam 主题，Windows 上可完全自定义配色）+ 高DPI适配。"""
 import ctypes
 import hashlib
+import math
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, font as tkfont
 
 SCALE = 1.0   # 像素尺寸缩放系数（系统 DPI / 96），init_scaling() 后生效
 
@@ -426,3 +427,166 @@ def apply_dark_style(root):
                     bordercolor=BORDER, lightcolor=ACCENT, darkcolor=ACCENT)
     style.configure("TScrollbar", background=BG_CARD, troughcolor=BG,
                     bordercolor=BG, arrowcolor=FG_DIM, relief="flat")
+
+
+def _ui_font(widget=None, size=9, weight="normal"):
+    """缓存当前 Tk root 下的测量字体，避免重复创建 Font 对象。"""
+    root = widget.winfo_toplevel() if widget is not None else tk._default_root
+    key = (int(size), str(weight))
+    if root is not None:
+        cache = getattr(root, "_measure_fonts", None)
+        if cache is None:
+            cache = {}
+            root._measure_fonts = cache
+        f = cache.get(key)
+        if f is not None:
+            return f
+        f = tkfont.Font(root=root, family=FONT, size=size, weight=weight)
+        cache[key] = f
+        return f
+    return tkfont.Font(family=FONT, size=size, weight=weight)
+
+
+def measure_text(text, widget=None, size=9, weight="normal"):
+    """按界面字体精确测量文本像素宽度。"""
+    try:
+        return int(_ui_font(widget, size=size, weight=weight).measure(str(text or "")))
+    except Exception:
+        s = str(text or "")
+        return px(sum(12 if ord(c) > 127 else 7 for c in s))
+
+
+def btn(parent, text, command, style="Tool.TButton", min_chars=4):
+    """按实际文字宽度自适应的 ttk 按钮：避免 clam 主题固定宽或粗估字符数导致的过宽与挤压。"""
+    width = -int(min_chars) if min_chars and int(min_chars) > 0 else 0
+    return ttk.Button(parent, text=text, command=command, style=style, width=width)
+
+
+def combo_width(values, widget=None, min_w=6, max_w=38, extra=2):
+    """根据下拉候选项的实际像素宽度计算合适的 ttk.Combobox width（字符单位）。"""
+    items = [str(v or "") for v in (values or ())]
+    if not items:
+        return int(min_w)
+    try:
+        f = _ui_font(widget, size=9)
+        zero_w = max(1, f.measure("0"))
+        max_px = max(f.measure(s) for s in items)
+        chars = int(math.ceil(max_px / float(zero_w))) + int(extra)
+    except Exception:
+        chars = max(sum(2 if ord(c) > 127 else 1 for c in s) for s in items) + int(extra)
+    return max(int(min_w), min(int(max_w), chars))
+
+
+def bind_wraplength(label, container=None, pad=16, min_w=120):
+    """随容器宽度动态调整 Label 的 wraplength，避免不同语言长文案被裁切或超宽。"""
+    target = container if container is not None else label.master
+    pad_px = px(pad)
+    min_px = px(min_w)
+    state = {"last": 0}
+
+    def _update(event=None):
+        try:
+            if not label.winfo_exists() or not target.winfo_exists():
+                return
+            w = event.width if (event is not None and event.widget is target) else target.winfo_width()
+            if w <= 1:
+                return
+            new_wrap = max(min_px, w - pad_px)
+            if abs(new_wrap - state["last"]) >= 4:
+                state["last"] = new_wrap
+                label.configure(wraplength=new_wrap)
+        except tk.TclError:
+            pass
+
+    target.bind("<Configure>", _update, add="+")
+    label.after_idle(_update)
+    return _update
+
+
+def fit_tree_columns(tree, specs):
+    """批量配置 Treeview 列头与宽度，确保各语言列头文字不被截断。
+
+    specs: [(col_id, heading_text, base_width_96dpi, anchor, stretch), ...]
+    """
+    for col, text, base_w, anchor, stretch in specs:
+        hdr_w = measure_text(text, tree, size=9) + px(14)
+        w = max(px(base_w), hdr_w)
+        min_w = min(w, max(px(36), hdr_w))
+        tree.heading(col, text=text)
+        tree.column(col, width=w, minwidth=min_w, anchor=anchor, stretch=stretch)
+
+
+class FlowFrame(ttk.Frame):
+    """自动换行流式容器：按当前可用宽度将子控件排成一行或多行，不裁剪、不挤压。"""
+
+    def __init__(self, parent, hgap=4, vgap=4):
+        super().__init__(parent)
+        self._hgap = px(hgap)
+        self._vgap = px(vgap)
+        self._items = []
+        self._last_width = 0
+        self._deferred_relayout = False
+        self.bind("<Configure>", self._on_configure)
+        self.bind("<Map>", self._on_map)
+
+    def add(self, widget, gap_before=0):
+        self._items.append((widget, px(gap_before)))
+        return widget
+
+    def clear(self):
+        for w, _ in self._items:
+            w.destroy()
+        self._items.clear()
+        self._last_width = 0
+
+    def _run_deferred_relayout(self):
+        self._deferred_relayout = False
+        try:
+            if self.winfo_exists() and self.winfo_width() > 1:
+                self._last_width = self.winfo_width()
+                self.relayout(self._last_width)
+        except tk.TclError:
+            pass
+
+    def _on_map(self, _event=None):
+        if not self._deferred_relayout:
+            self._deferred_relayout = True
+            self.after_idle(self._run_deferred_relayout)
+
+    def _on_configure(self, event=None):
+        width = event.width if event is not None else self.winfo_width()
+        if width <= 1 or width == self._last_width:
+            return
+        self._last_width = width
+        self.relayout(width)
+
+    def relayout(self, width=None):
+        if width is None:
+            width = self.winfo_width()
+        if width <= 1:
+            width = max(self.winfo_reqwidth(), px(700))
+            if not self._deferred_relayout:
+                self._deferred_relayout = True
+                self.after_idle(self._run_deferred_relayout)
+        x = 0
+        y = 0
+        row_h = 0
+        for w, extra_gap in self._items:
+            if not w.winfo_exists():
+                continue
+            rw = w.winfo_reqwidth()
+            rh = w.winfo_reqheight()
+            step_x = (self._hgap + extra_gap) if x > 0 else 0
+            if x > 0 and x + step_x + rw > width:
+                x = 0
+                y += row_h + self._vgap
+                row_h = 0
+                step_x = 0
+            x += step_x
+            w.place(x=x, y=y)
+            x += rw
+            if rh > row_h:
+                row_h = rh
+        total_h = y + row_h if self._items else 0
+        if total_h > 0:
+            self.configure(height=total_h)

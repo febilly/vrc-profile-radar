@@ -62,12 +62,12 @@ class UserSearchDialog(tk.Toplevel):
         self.query_entry = ttk.Entry(bar, textvariable=self.query_var)
         self.query_entry.pack(side="left", fill="x", expand=True)
         self.query_entry.bind("<Return>", lambda e: self._do_search())
-        ttk.Button(bar, text=t("common.search"), command=self._do_search, style="Tool.TButton",
-                   width=8).pack(side="left", padx=(8, 0))
+        theme.btn(bar, t("common.search"), self._do_search).pack(side="left", padx=(8, 0))
 
         self.status_label = ttk.Label(self, text=t("search_dialog.prompt"), style="Dim.TLabel",
-                                      padding=(10, 2))
+                                      padding=(10, 2), justify="left")
         self.status_label.pack(fill="x")
+        theme.bind_wraplength(self.status_label, self, pad=24)
 
         body = ttk.Frame(self, padding=(10, 0))
         body.pack(fill="both", expand=True)
@@ -85,8 +85,9 @@ class UserSearchDialog(tk.Toplevel):
         self.canvas.bind_all("<MouseWheel>", lambda e: self.canvas.yview_scroll(
             -e.delta // 120, "units"))
 
-        tip = ttk.Label(self, text=t("search_dialog.tip"), style="Dim.TLabel", padding=(10, 6))
+        tip = ttk.Label(self, text=t("search_dialog.tip"), style="Dim.TLabel", padding=(10, 6), justify="left")
         tip.pack(fill="x", side="bottom")
+        theme.bind_wraplength(tip, self, pad=24)
 
         self.query_entry.focus_set()
         self.after(120, self._poll)
@@ -171,14 +172,14 @@ class UserSearchDialog(tk.Toplevel):
             if not _avatar_url(user):
                 avatar.config(text="👤", font=("Segoe UI Emoji", 12))
             avatar.pack(side="left", padx=(0, 8))
+            tk.Label(row, text=trust_name, bg=BG, fg=trust_color,
+                     font=(theme.FONT, 9)).pack(side="right", padx=(6, 4))
             info = tk.Frame(row, bg=BG)
             info.pack(side="left", fill="x", expand=True)
             tk.Label(info, text=name, bg=BG, fg=FG,
                      font=(theme.FONT, 10, "bold"), anchor="w").pack(anchor="w")
             tk.Label(info, text=user.get("id", ""), bg=BG, fg=FG_DIM,
                      font=(theme.FONT, 8), anchor="w").pack(anchor="w")
-            tk.Label(row, text=trust_name, bg=BG, fg=trust_color,
-                     font=(theme.FONT, 9)).pack(side="right", padx=(0, 4))
 
             widgets = [row] + row.winfo_children() + info.winfo_children()
             for w in widgets:

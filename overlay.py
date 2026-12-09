@@ -1085,18 +1085,19 @@ class Overlay:
                 mf_title.config(text=t("overlay.detail.mutuals_count", count=0))
                 return
             mf_title.config(text=t("overlay.detail.mutuals_count", count=len(friends)))
-            flow = tk.Frame(mf_content, bg=BG)
+            flow = theme.FlowFrame(mf_content, hgap=6, vgap=4)
             flow.pack(fill="x")
             for i, f in enumerate(friends[:20]):
                 f_name = f.get("displayName") or f.get("name") or "?"
                 f_id = f.get("id") or f.get("userId") or ""
                 item_chip = tk.Frame(flow, bg=BG_CARD, highlightthickness=1, highlightbackground=BORDER, padx=5, pady=2)
-                item_chip.pack(side="left", padx=3, pady=2)
                 tk.Label(item_chip, text=f_name, bg=BG_CARD, fg=FG, font=TINY_FONT).pack(side="left")
                 if f_id:
                     make_copy_btn(item_chip, f_id, btn_text=t("overlay.detail.copy_id")).pack(side="left", padx=(4, 0))
+                flow.add(item_chip)
             if len(friends) > 20:
-                tk.Label(flow, text=t("overlay.detail.mutuals_more", count=len(friends)), bg=BG, fg=FG_DIM, font=TINY_FONT).pack(side="left", padx=4)
+                flow.add(tk.Label(flow, text=t("overlay.detail.mutuals_more", count=len(friends)), bg=BG, fg=FG_DIM, font=TINY_FONT))
+            flow.relayout()
 
         me = self.matcher._get_me_uid() if hasattr(self.matcher, "_get_me_uid") else ""
         if not me or not uid:
@@ -1158,9 +1159,9 @@ class Overlay:
             for link in links:
                 link_row = tk.Frame(body, bg=BG)
                 link_row.pack(fill="x", pady=(2, 0))
+                make_copy_btn(link_row, link, btn_text=t("common.copy")).pack(side="right", padx=(8, 0))
                 lbl = tk.Label(link_row, text=link, bg=BG, fg="#6cb2ff", cursor="hand2",
                                font=SMALL_FONT, anchor="w")
-                lbl.pack(side="left")
+                lbl.pack(side="left", fill="x", expand=True)
                 lbl.bind("<Button-1>", lambda e, u=link: webbrowser.open(u))
-                make_copy_btn(link_row, link, btn_text=t("common.copy")).pack(side="left", padx=(8, 0))
         return win

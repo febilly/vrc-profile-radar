@@ -131,77 +131,8 @@ APPLY_DEBOUNCE_MS = 500
 WRITEBACK_DEBOUNCE_MS = 300
 
 
-def btn(parent, text, command, style="Tool.TButton"):
-    """带显式宽度的 ttk 按钮：本机 ttk 按钮不给 width 时会取一个与文本无关的固定宽度。"""
-    units = sum(2 if ord(c) > 127 else 1 for c in text)
-    return ttk.Button(parent, text=text, command=command, style=style, width=units + 2)
-
-
-class _FlowFrame(ttk.Frame):
-    """自动换行工具栏：按当前可用宽度将按钮排成一行或多行，不裁剪也不用滚动条。"""
-
-    def __init__(self, parent, hgap=4, vgap=4):
-        super().__init__(parent)
-        self._hgap = theme.px(hgap)
-        self._vgap = theme.px(vgap)
-        self._items = []
-        self._last_width = 0
-        self.bind("<Configure>", self._on_configure)
-
-    def add(self, widget, gap_before=0):
-        self._items.append((widget, theme.px(gap_before)))
-        return widget
-
-    def clear(self):
-        for w, _ in self._items:
-            w.destroy()
-        self._items.clear()
-        self._last_width = 0
-
-    def _run_deferred_relayout(self):
-        self._deferred_relayout = False
-        try:
-            if self.winfo_exists() and self.winfo_width() > 1:
-                self._last_width = self.winfo_width()
-                self.relayout(self._last_width)
-        except tk.TclError:
-            pass
-
-    def _on_configure(self, event=None):
-        width = event.width if event is not None else self.winfo_width()
-        if width <= 1 or width == self._last_width:
-            return
-        self._last_width = width
-        self.relayout(width)
-
-    def relayout(self, width=None):
-        if width is None:
-            width = self.winfo_width()
-        if width <= 1:
-            width = max(self.winfo_reqwidth(), theme.px(700))
-            if not getattr(self, "_deferred_relayout", False):
-                self._deferred_relayout = True
-                self.after_idle(self._run_deferred_relayout)
-        x = 0
-        y = 0
-        row_h = 0
-        for w, extra_gap in self._items:
-            rw = w.winfo_reqwidth()
-            rh = w.winfo_reqheight()
-            step_x = (self._hgap + extra_gap) if x > 0 else 0
-            if x > 0 and x + step_x + rw > width:
-                x = 0
-                y += row_h + self._vgap
-                row_h = 0
-                step_x = 0
-            x += step_x
-            w.place(x=x, y=y)
-            x += rw
-            if rh > row_h:
-                row_h = rh
-        total_h = y + row_h if self._items else 0
-        if total_h > 0:
-            self.configure(height=total_h)
+btn = theme.btn
+_FlowFrame = theme.FlowFrame
 
 
 def segmented(parent, options, var, on_change=None):
@@ -488,9 +419,12 @@ class MainWindow:
         self._update_title()
         w = int(config.get("ui", "main_w", default=820) * theme.SCALE)
         h = int(config.get("ui", "main_h", default=640) * theme.SCALE)
-        w = min(w, int(self.top.winfo_screenwidth() * 0.9))
-        h = min(h, int(self.top.winfo_screenheight() * 0.9))
+        sw = self.top.winfo_screenwidth()
+        sh = self.top.winfo_screenheight()
+        w = min(w, int(sw * 0.9))
+        h = min(h, int(sh * 0.9))
         self.top.geometry("%dx%d" % (w, h))
+        self.top.minsize(min(theme.px(700), int(sw * 0.85)), min(theme.px(520), int(sh * 0.85)))
         self.top.configure(bg=BG)
         # 关闭主窗口 = 退出整个程序（悬浮窗一并关闭）
         self.top.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -850,13 +784,30 @@ class MainWindow:
             highlightthickness=1, highlightbackground=WARN, highlightcolor=WARN,
             padx=theme.px(10), pady=theme.px(5),
         )
+        # 右侧按钮先 pack，避免多语言长告警文案在窄宽下把按钮挤扁
+        btn_wrap = tk.Frame(banner, bg="#453008")
+        btn_wrap.pack(side="right", padx=(theme.px(8), 0))
+        btn(btn_wrap, t("db_lock.banner_btn_open"), self._open_db_location).pack(side="right", padx=(theme.px(6), 0))
+        btn(btn_wrap, t("db_lock.banner_btn_retry"), self._on_banner_retry, style="Accent.TButton").pack(side="right")
+
         lbl = tk.Label(
             banner, text="", bg="#453008", fg="#ffe6a3",
             font=(theme.FONT, 9), anchor="w", justify="left",
         )
         lbl.pack(side="left", fill="x", expand=True)
-        btn(banner, t("db_lock.banner_btn_open"), self._open_db_location).pack(side="right", padx=(theme.px(6), 0))
-        btn(banner, t("db_lock.banner_btn_retry"), self._on_banner_retry, style="Accent.TButton").pack(side="right")
+
+        def _sync_banner_wrap(_event=None):
+            try:
+                if not banner.winfo_exists() or not lbl.winfo_exists():
+                    return
+                bw = banner.winfo_width()
+                rw = btn_wrap.winfo_reqwidth()
+                if bw > 1:
+                    lbl.configure(wraplength=max(theme.px(160), bw - rw - theme.px(32)))
+            except tk.TclError:
+                pass
+
+        banner.bind("<Configure>", _sync_banner_wrap, add="+")
         self._db_lock_banner = banner
         self._db_lock_banner_lbl = lbl
 
@@ -1076,21 +1027,75 @@ class RuleEditor(ttk.Frame):
         self.rule_count_lbl.pack(side="right")
 
         columns = ("enabled", "name", "type", "summary")
-        self.tree = ttk.Treeview(self, columns=columns, show="headings", height=7, selectmode="browse")
-        for col, text, width, stretch in (
-            ("enabled", t("rule_editor.col.enabled"), theme.px(44), False),
-            ("name", t("rule_editor.col.name"), theme.px(190), False),
-            ("type", t("rule_editor.col.type"), theme.px(92), False),
-            ("summary", t("rule_editor.col.summary"), theme.px(420), True),
-        ):
-            self.tree.heading(col, text=text)
-            self.tree.column(col, width=width, minwidth=theme.px(40), anchor="w", stretch=stretch)
-        self.tree.pack(fill="x")
+        tree_wrap = ttk.Frame(self)
+        tree_wrap.pack(fill="x")
+        tree_wrap.columnconfigure(0, weight=1)
+        self.tree = ttk.Treeview(tree_wrap, columns=columns, show="headings", height=6, selectmode="browse")
+        theme.fit_tree_columns(self.tree, (
+            ("enabled", t("rule_editor.col.enabled"), 48, "w", False),
+            ("name", t("rule_editor.col.name"), 170, "w", False),
+            ("type", t("rule_editor.col.type"), 96, "w", False),
+            ("summary", t("rule_editor.col.summary"), 320, "w", True),
+        ))
+        tree_scroll = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=tree_scroll.set)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        tree_scroll.grid(row=0, column=1, sticky="ns")
         self.tree.tag_configure("dim", foreground=FG_DIM)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
 
-        self.form_holder = ttk.Frame(self)
-        self.form_holder.pack(fill="both", expand=True, pady=(8, 0))
+        # 下方规则编辑表单放入可滚动容器，避免矮窗口或长多语言提示挤压内部按钮
+        form_outer = ttk.Frame(self)
+        form_outer.pack(fill="both", expand=True, pady=(8, 0))
+        form_outer.columnconfigure(0, weight=1)
+        form_outer.rowconfigure(0, weight=1)
+        self._form_canvas = tk.Canvas(form_outer, highlightthickness=0, bg=BG)
+        self._form_scroll = ttk.Scrollbar(form_outer, orient="vertical", command=self._form_canvas.yview)
+        self.form_holder = ttk.Frame(self._form_canvas)
+        self._form_win = self._form_canvas.create_window((0, 0), window=self.form_holder, anchor="nw", tags="form")
+        self._form_canvas.configure(yscrollcommand=self._form_scroll.set)
+        self._form_canvas.grid(row=0, column=0, sticky="nsew")
+        self._form_scroll.grid(row=0, column=1, sticky="ns")
+
+        def _sync_form_viewport(_event=None):
+            try:
+                if not self._form_canvas.winfo_exists() or not self.form_holder.winfo_exists():
+                    return
+                cw = self._form_canvas.winfo_width()
+                ch = self._form_canvas.winfo_height()
+                if cw <= 1:
+                    return
+                self._form_canvas.itemconfigure(self._form_win, width=max(1, cw - 2))
+                req_h = max(
+                    self.form_holder.winfo_reqheight(),
+                    max((c.winfo_reqheight() for c in self.form_holder.winfo_children()), default=0),
+                )
+                target_h = max(ch, req_h) if ch > 1 else req_h
+                if target_h > 1:
+                    self._form_canvas.itemconfigure(self._form_win, height=target_h)
+                self._form_canvas.configure(scrollregion=(0, 0, max(1, cw - 2), max(1, target_h)))
+                if req_h > ch + 2 and ch > 1:
+                    self._form_scroll.grid()
+                else:
+                    self._form_scroll.grid_remove()
+            except tk.TclError:
+                pass
+
+        self._sync_form_viewport = _sync_form_viewport
+        self._form_canvas.bind("<Configure>", _sync_form_viewport)
+        self.form_holder.bind("<Configure>", _sync_form_viewport)
+
+        def _on_form_wheel(event):
+            try:
+                if event.widget.winfo_class() in ("Listbox", "Text", "Treeview"):
+                    return
+                if self._form_scroll.winfo_ismapped():
+                    self._form_canvas.yview_scroll(-event.delta // 120, "units")
+            except tk.TclError:
+                pass
+
+        self._form_canvas.bind("<Enter>", lambda _e: self._form_canvas.bind_all("<MouseWheel>", _on_form_wheel))
+        self._form_canvas.bind("<Leave>", lambda _e: self._form_canvas.unbind_all("<MouseWheel>"))
 
         self._reload_tree()
         if self.tree.get_children():
@@ -1323,8 +1328,8 @@ class RuleEditor(ttk.Frame):
 
         ttk.Label(form, text=t("rule_editor.label.name")).grid(row=row, column=0, sticky="e", padx=(0, 6), pady=4)
         name_var = tk.StringVar(value=rule.get("name", ""))
-        name_entry = ttk.Entry(form, textvariable=name_var, width=18)
-        name_entry.grid(row=row, column=1, sticky="w", pady=4)
+        name_entry = ttk.Entry(form, textvariable=name_var, width=16)
+        name_entry.grid(row=row, column=1, sticky="we", pady=4)
 
         # 标签颜色：色板放在名称与启用之间的空闲空间，选中色用于悬浮窗标签文字
         color_selected = {"v": str(rule.get("color") or "")}
@@ -1374,7 +1379,7 @@ class RuleEditor(ttk.Frame):
             keywords = list(rule.get("keywords") or [])
             ttk.Label(form, text=t("rule_editor.label.keywords")).grid(row=row, column=0, sticky="ne", padx=(0, 6), pady=4)
             kw_box = ttk.Frame(form)
-            kw_box.grid(row=row, column=1, columnspan=2, sticky="nsew", pady=4)
+            kw_box.grid(row=row, column=1, columnspan=3, sticky="nsew", pady=4)
 
             list_wrap = ttk.Frame(kw_box)
             list_wrap.pack(side="left", fill="both", expand=True)
@@ -1424,7 +1429,7 @@ class RuleEditor(ttk.Frame):
             ttk.Label(form, text=t("rule_editor.label.match_mode")).grid(row=row, column=0, sticky="e", padx=(0, 6), pady=4)
             mode_var = tk.StringVar(value=rule.get("mode", "any"))
             mode_box = ttk.Frame(form)
-            mode_box.grid(row=row, column=1, columnspan=2, sticky="w", pady=4)
+            mode_box.grid(row=row, column=1, columnspan=3, sticky="w", pady=4)
             ttk.Radiobutton(mode_box, text=t("rule_editor.mode.any"), variable=mode_var, value="any",
                             command=lambda: flush_now()).pack(side="left")
             ttk.Radiobutton(mode_box, text=t("rule_editor.mode.all"), variable=mode_var, value="all",
@@ -1433,14 +1438,15 @@ class RuleEditor(ttk.Frame):
         elif rule.get("type") == REGEX:
             ttk.Label(form, text=t("rule_editor.label.regex")).grid(row=row, column=0, sticky="e", padx=(0, 6), pady=4)
             pattern_var = tk.StringVar(value=rule.get("pattern", ""))
-            ttk.Entry(form, textvariable=pattern_var, width=42).grid(row=row, column=1, columnspan=2, sticky="we", pady=4)
+            ttk.Entry(form, textvariable=pattern_var, width=42).grid(row=row, column=1, columnspan=3, sticky="we", pady=4)
             row += 1
             ttk.Label(form, text=t("rule_editor.label.test_text")).grid(row=row, column=0, sticky="e", padx=(0, 6), pady=4)
             test_var = tk.StringVar()
-            ttk.Entry(form, textvariable=test_var, width=42).grid(row=row, column=1, columnspan=2, sticky="we", pady=4)
+            ttk.Entry(form, textvariable=test_var, width=42).grid(row=row, column=1, columnspan=3, sticky="we", pady=4)
             row += 1
             test_result = ttk.Label(form, text="", foreground=FG_DIM)
-            test_result.grid(row=row, column=1, columnspan=2, sticky="w", pady=(0, 4))
+            test_result.grid(row=row, column=1, columnspan=3, sticky="w", pady=(0, 4))
+            theme.bind_wraplength(test_result, form, pad=130)
             row += 1
 
             def update_test(_=None):
@@ -1468,7 +1474,7 @@ class RuleEditor(ttk.Frame):
                                   highlightthickness=1, highlightbackground=BORDER,
                                   font=(theme.FONT, 9))
             prompt_text.insert("1.0", rule.get("prompt", ""))
-            prompt_text.grid(row=row, column=1, columnspan=2, sticky="nsew", pady=4)
+            prompt_text.grid(row=row, column=1, columnspan=3, sticky="nsew", pady=4)
 
             def on_prompt_modified(_=None):
                 prompt_text.edit_modified(False)
@@ -1479,17 +1485,17 @@ class RuleEditor(ttk.Frame):
         elif rule.get("type") == EXCLUDE:
             self_var = tk.BooleanVar(value=rule.get("exclude_self", False))
             ttk.Checkbutton(form, text=t("rule_editor.exclude.self"), variable=self_var,
-                            command=lambda: flush_now()).grid(row=row, column=1, sticky="w", pady=4)
+                            command=lambda: flush_now()).grid(row=row, column=1, columnspan=3, sticky="w", pady=4)
             row += 1
             friends_var = tk.BooleanVar(value=rule.get("exclude_friends", False))
             ttk.Checkbutton(form, text=t("rule_editor.exclude.friends"), variable=friends_var,
-                            command=lambda: flush_now()).grid(row=row, column=1, sticky="w", pady=4)
+                            command=lambda: flush_now()).grid(row=row, column=1, columnspan=3, sticky="w", pady=4)
             row += 1
             ttk.Label(form, text=t("rule_editor.exclude.list")).grid(row=row, column=0, sticky="ne", padx=(0, 6), pady=4)
             list_row = row
             users = [dict(u) for u in (rule.get("users") or [])]
             kw_box = ttk.Frame(form)
-            kw_box.grid(row=row, column=1, columnspan=2, sticky="nsew", pady=4)
+            kw_box.grid(row=row, column=1, columnspan=3, sticky="nsew", pady=4)
 
             list_wrap = ttk.Frame(kw_box)
             list_wrap.pack(side="left", fill="both", expand=True)
@@ -1544,7 +1550,7 @@ class RuleEditor(ttk.Frame):
         elif rule.get("type") == MUTUAL:
             ttk.Label(form, text=t("rule_editor.mutual.count")).grid(row=row, column=0, sticky="e", padx=(0, 6), pady=4)
             op_box = ttk.Frame(form)
-            op_box.grid(row=row, column=1, columnspan=2, sticky="w", pady=4)
+            op_box.grid(row=row, column=1, columnspan=3, sticky="w", pady=4)
             op_var = tk.StringVar(value=OP_TO_DISPLAY.get(rule.get("operator", ">="), "≥"))
             ttk.Combobox(op_box, textvariable=op_var, values=OP_DISPLAY_LIST,
                          width=4, state="readonly").pack(side="left")
@@ -1553,14 +1559,19 @@ class RuleEditor(ttk.Frame):
             unit_m = t("rule_editor.mutual.unit")
             if unit_m:
                 ttk.Label(op_box, text=unit_m, style="Dim.TLabel").pack(side="left", padx=(4, 0))
-            hint_lbl = ttk.Label(op_box, text="", style="Dim.TLabel")
-            hint_lbl.pack(side="left", padx=(4, 0))
             op_var.trace_add("write", lambda *_: flush_now())
             count_var.trace_add("write", lambda *_: queue())
             row += 1
 
-            ttk.Label(form, text=t("rule_editor.mutual.placeholder_tip"),
-                      style="Dim.TLabel").grid(row=row, column=1, columnspan=2, sticky="w", pady=(0, 4))
+            hint_lbl = ttk.Label(form, text="", style="Dim.TLabel", justify="left")
+            hint_lbl.grid(row=row, column=1, columnspan=3, sticky="we", pady=(0, 2))
+            theme.bind_wraplength(hint_lbl, form, pad=130)
+            row += 1
+
+            tip_lbl = ttk.Label(form, text=t("rule_editor.mutual.placeholder_tip"),
+                                style="Dim.TLabel", justify="left")
+            tip_lbl.grid(row=row, column=1, columnspan=3, sticky="we", pady=(0, 4))
+            theme.bind_wraplength(tip_lbl, form, pad=130)
             row += 1
 
             limit_users_var = tk.BooleanVar(value=bool(rule.get("limit_users", False)))
@@ -1572,15 +1583,16 @@ class RuleEditor(ttk.Frame):
             def update_limit_ui():
                 if limit_users_var.get():
                     hint_lbl.config(text=t("rule_editor.mutual.hint_limited"))
-                    users_frame.grid(row=list_row, column=0, columnspan=3, sticky="nsew", pady=(2, 4))
+                    users_frame.grid(row=list_row, column=0, columnspan=4, sticky="nsew", pady=(2, 4))
                 else:
                     hint_lbl.config(text=t("rule_editor.mutual.hint_all"))
                     users_frame.grid_remove()
+                self._sync_form_viewport()
 
             ttk.Checkbutton(form, text=t("rule_editor.mutual.limit_chk"),
                             variable=limit_users_var,
                             command=lambda: (update_limit_ui(), flush_now())).grid(
-                                row=row, column=1, columnspan=2, sticky="w", pady=4)
+                                row=row, column=1, columnspan=3, sticky="w", pady=4)
             row += 1
 
             # 构建指定共同好友名单管理面板
@@ -1638,8 +1650,10 @@ class RuleEditor(ttk.Frame):
             m_listbox.bind("<Double-Button-1>", del_m_user)
             theme.add_tooltip(m_listbox, t("rule_editor.tooltip.user_list"))
 
-            ttk.Label(users_frame, text=t("rule_editor.mutual.privacy_note"),
-                      style="Dim.TLabel").grid(row=1, column=1, columnspan=2, sticky="w", pady=(2, 0))
+            priv_lbl = ttk.Label(users_frame, text=t("rule_editor.mutual.privacy_note"),
+                                 style="Dim.TLabel", justify="left")
+            priv_lbl.grid(row=1, column=1, columnspan=2, sticky="we", pady=(2, 0))
+            theme.bind_wraplength(priv_lbl, users_frame, pad=130)
             users_frame.columnconfigure(1, weight=1)
 
             update_limit_ui()
@@ -1823,14 +1837,17 @@ class RuleEditor(ttk.Frame):
             row += 1
 
         if rule.get("type") in (KEYWORD, REGEX):
-            ttk.Label(form, text=t("rule_editor.label.fields")).grid(row=row, column=0, sticky="e", padx=(0, 6), pady=4)
-            fields_box = ttk.Frame(form)
-            fields_box.grid(row=row, column=1, columnspan=2, sticky="w", pady=4)
+            ttk.Label(form, text=t("rule_editor.label.fields")).grid(row=row, column=0, sticky="ne", padx=(0, 6), pady=4)
+            fields_box = _FlowFrame(form, hgap=12, vgap=4)
+            fields_box.grid(row=row, column=1, columnspan=3, sticky="we", pady=4)
             for field_name in ALL_FIELDS:
                 var = tk.BooleanVar(value=field_name in (rule.get("fields") or ["bio"]))
                 field_vars[field_name] = var
-                ttk.Checkbutton(fields_box, text=field_label(field_name), variable=var,
-                                command=lambda: flush_now()).pack(side="left", padx=(0, 12))
+                fields_box.add(
+                    ttk.Checkbutton(fields_box, text=field_label(field_name), variable=var,
+                                    command=lambda: flush_now())
+                )
+            fields_box.relayout()
             row += 1
 
         plugin_field_vars = {}
@@ -1840,8 +1857,9 @@ class RuleEditor(ttk.Frame):
             desc = (rt_def.get("description") if rt_def else "") or rule.get("description", "")
             if desc:
                 ttk.Label(form, text=t("rule_editor.label.plugin_desc")).grid(row=row, column=0, sticky="ne", padx=(0, 6), pady=4)
-                ttk.Label(form, text=desc, style="Dim.TLabel", wraplength=theme.px(380), justify="left").grid(
-                    row=row, column=1, columnspan=2, sticky="w", pady=4)
+                desc_lbl = ttk.Label(form, text=desc, style="Dim.TLabel", justify="left")
+                desc_lbl.grid(row=row, column=1, columnspan=3, sticky="we", pady=4)
+                theme.bind_wraplength(desc_lbl, form, pad=130)
                 row += 1
 
             fields_list = rt_def.get("fields", []) if rt_def else []
@@ -1861,7 +1879,7 @@ class RuleEditor(ttk.Frame):
                 var = tk.StringVar(value=str(val if val is not None else ""))
                 plugin_field_vars[k] = var
                 e = ttk.Entry(form, textvariable=var, width=38)
-                e.grid(row=row, column=1, columnspan=2, sticky="w", pady=4)
+                e.grid(row=row, column=1, columnspan=3, sticky="we", pady=4)
                 var.trace_add("write", lambda *_: queue())
                 row += 1
 
@@ -1895,9 +1913,9 @@ class RuleEditor(ttk.Frame):
             prev_note = ttk.Label(prev_wrap, text="", style="Dim.TLabel")
             prev_note.pack(side="left", padx=(10, 0))
             row += 1
-            disp_hint = ttk.Label(form, text="", style="Dim.TLabel",
-                                  wraplength=theme.px(460), justify="left")
-            disp_hint.grid(row=row, column=1, columnspan=3, sticky="w", pady=(0, 2))
+            disp_hint = ttk.Label(form, text="", style="Dim.TLabel", justify="left")
+            disp_hint.grid(row=row, column=1, columnspan=3, sticky="we", pady=(0, 2))
+            theme.bind_wraplength(disp_hint, form, pad=130)
             row += 1
 
             def sample_hits():
@@ -1937,7 +1955,8 @@ class RuleEditor(ttk.Frame):
             if rtype == REGEX:
                 test_var.trace_add("write", lambda *_: update_preview())
 
-        err_label.grid(row=row, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        err_label.grid(row=row, column=0, columnspan=4, sticky="we", pady=(8, 0))
+        theme.bind_wraplength(err_label, form, pad=24)
         if rule.get("type") in (KEYWORD, LLM, LANGUAGE):
             form.rowconfigure(1, weight=1)  # 关键词列表 / AI 提示词 / 语言选择器占满剩余高度
         if rule.get("type") in (EXCLUDE, MUTUAL):
@@ -2024,6 +2043,11 @@ class RuleEditor(ttk.Frame):
         if rule.get("type") == REGEX:
             update_test()
         update_preview()
+        form.bind("<Configure>", self._sync_form_viewport, add="+")
+        self._form_canvas.yview_moveto(0)
+        self.form_holder.update_idletasks()
+        self._sync_form_viewport()
+        self.after_idle(self._sync_form_viewport)
 
     def _chosen_fields(self, field_vars):
         fields = [f for f in ALL_FIELDS if field_vars[f].get()]
@@ -2054,25 +2078,27 @@ class StatusTab(ttk.Frame):
         self.summary.pack(fill="x", pady=(0, 6))
 
         columns = ("name", "status", "encounters", "rules", "bio")
-        self.tree = ttk.Treeview(self, columns=columns, show="headings", selectmode="none")
-        for col, text, width in (
-            ("name", t("status_tab.col.name"), theme.px(130)),
-            ("status", t("status_tab.col.status"), theme.px(80)),
-            ("encounters", t("status_tab.col.encounters"), theme.px(110)),
-            ("rules", t("status_tab.col.rules"), theme.px(210)),
-            ("bio", t("status_tab.col.bio"), theme.px(210)),
-        ):
-            self.tree.heading(col, text=text)
-            self.tree.column(col, width=width, anchor="w")
-        self.tree.pack(fill="both", expand=True)
+        table_frame = ttk.Frame(self)
+        table_frame.pack(fill="both", expand=True)
+        table_frame.rowconfigure(0, weight=1)
+        table_frame.columnconfigure(0, weight=1)
+
+        self.tree = ttk.Treeview(table_frame, columns=columns, show="headings", selectmode="none")
+        theme.fit_tree_columns(self.tree, (
+            ("name", t("status_tab.col.name"), 120, "w", False),
+            ("status", t("status_tab.col.status"), 80, "w", False),
+            ("encounters", t("status_tab.col.encounters"), 128, "w", False),
+            ("rules", t("status_tab.col.rules"), 160, "w", True),
+            ("bio", t("status_tab.col.bio"), 160, "w", True),
+        ))
         self.tree.tag_configure("matched", background="#25384d")
         self.tree.tag_configure("local", foreground=FG_DIM)
         self.tree.tag_configure("failed", foreground=ERR)
 
-        scrollbar = ttk.Scrollbar(self, orient="vertical", command=self.tree.yview)
+        scrollbar = ttk.Scrollbar(table_frame, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=scrollbar.set)
-        # Treeview 独占整行时滚动条要放同侧；改用 place 贴右缘
-        scrollbar.place(relx=1.0, rely=0, anchor="ne", relheight=0.9)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        scrollbar.grid(row=0, column=1, sticky="ns")
 
         self.bind("<Destroy>", self._on_destroy, add="+")
         self._poll_after = self.after(1000, self._poll)
@@ -2170,16 +2196,15 @@ class RulePickDialog(tk.Toplevel):
 
         bar = ttk.Frame(self, padding=(10, 8))
         bar.pack(fill="x")
-        ttk.Button(bar, text=t("common.select_all"), style="Tool.TButton",
-                   command=lambda: self._set_all(True)).pack(side="left")
-        ttk.Button(bar, text=t("common.select_none"), style="Tool.TButton",
-                   command=lambda: self._set_all(False)).pack(side="left", padx=(6, 0))
+        btn(bar, t("common.select_all"), lambda: self._set_all(True)).pack(side="left")
+        btn(bar, t("common.select_none"), lambda: self._set_all(False)).pack(side="left", padx=(6, 0))
         ttk.Label(bar, text=t("rule_pick.total", count=len(self.rules)), style="Dim.TLabel").pack(
             side="left", padx=(12, 0))
 
         body = ttk.Frame(self, padding=(10, 0))
         body.pack(fill="both", expand=True)
         canvas = tk.Canvas(body, highlightthickness=0, bg=BG,
+                           width=theme.px(560),
                            height=min(len(self.rules) * theme.px(30) + theme.px(10), theme.px(320)))
         scroll = ttk.Scrollbar(body, orient="vertical", command=canvas.yview)
         inner = ttk.Frame(canvas)
@@ -2201,9 +2226,13 @@ class RulePickDialog(tk.Toplevel):
 
         btns = ttk.Frame(self, padding=(10, 8))
         btns.pack(fill="x", side="bottom")
-        ttk.Button(btns, text=t("common.cancel"), command=self._cancel).pack(side="right")
-        ttk.Button(btns, text=confirm_text, style="Accent.TButton",
-                   command=self._confirm).pack(side="right", padx=(0, 8))
+        btn(btns, t("common.cancel"), self._cancel, style="TButton").pack(side="right")
+        btn(btns, confirm_text, self._confirm, style="Accent.TButton").pack(side="right", padx=(0, 8))
+
+        self.update_idletasks()
+        needed_w = max(theme.px(520), min(theme.px(740), inner.winfo_reqwidth() + theme.px(44)))
+        canvas.configure(width=needed_w)
+        self.minsize(theme.px(460), theme.px(240))
 
         self.bind("<Escape>", lambda e: self._cancel())
         self.grab_set()
@@ -2366,12 +2395,14 @@ class RadarSettingsTab(_BaseSettingsTab):
             variable=var,
             command=self._on_radar_toggle,
         ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 3))
-        ttk.Label(
+        desc_lbl = ttk.Label(
             box,
             text=t("settings.radar.enable_desc"),
             style="Dim.TLabel",
-            wraplength=theme.px(560),
-        ).grid(row=1, column=0, columnspan=2, sticky="w")
+            justify="left",
+        )
+        desc_lbl.grid(row=1, column=0, columnspan=2, sticky="we")
+        theme.bind_wraplength(desc_lbl, box, pad=20)
 
     def _on_radar_toggle(self):
         if self._loading:
@@ -2399,13 +2430,18 @@ class RadarSettingsTab(_BaseSettingsTab):
 
     def _actions(self, page, r):
         box = ttk.Frame(page)
-        box.grid(row=r, column=0, sticky="we")
-        self.status_label = ttk.Label(box, text=t("settings.radar.footer_hint"), style="Dim.TLabel")
-        self.status_label.pack(side="left", padx=(4, 0))
-        btn(box, t("settings.radar.clear_llm"), self._clear_llm).pack(side="right")
-        btn(box, t("settings.radar.clear_profiles"), self._clear_profiles).pack(side="right", padx=(0, 8))
-        btn(box, t("settings.radar.import_rules"), self._import_rules).pack(side="right", padx=(0, 8))
-        btn(box, t("settings.radar.export_rules"), self._export_rules).pack(side="right", padx=(0, 8))
+        box.grid(row=r, column=0, sticky="we", pady=(2, 4))
+        btn_bar = _FlowFrame(box, hgap=8, vgap=6)
+        btn_bar.pack(fill="x")
+        btn_bar.add(btn(btn_bar, t("settings.radar.export_rules"), self._export_rules))
+        btn_bar.add(btn(btn_bar, t("settings.radar.import_rules"), self._import_rules))
+        btn_bar.add(btn(btn_bar, t("settings.radar.clear_profiles"), self._clear_profiles), gap_before=8)
+        btn_bar.add(btn(btn_bar, t("settings.radar.clear_llm"), self._clear_llm))
+        btn_bar.relayout()
+
+        self.status_label = ttk.Label(box, text=t("settings.radar.footer_hint"), style="Dim.TLabel", justify="left")
+        self.status_label.pack(fill="x", padx=(2, 0), pady=(6, 0))
+        theme.bind_wraplength(self.status_label, box, pad=12)
 
     def _export_rules(self):
         rules = [Rule.from_dict(r) for r in self.config.rules if isinstance(r, dict)]
@@ -2506,9 +2542,10 @@ class GeneralSettingsTab(_BaseSettingsTab):
         box = self._section(page, r, t("settings.general.sec_cookie"))
         self._add_row(box, 0, "auth", ("cookies", "auth"), show="*")
         self._add_row(box, 1, t("settings.general.two_factor"), ("cookies", "twoFactorAuth"), show="*")
-        self.cookie_result = ttk.Label(box, text="")
-        self.cookie_result.grid(row=2, column=1, sticky="w", pady=(2, 0))
-        btn(box, t("settings.general.test_cookie"), self._test_cookie).grid(row=2, column=0, sticky="e", pady=(2, 0))
+        self.cookie_result = ttk.Label(box, text="", justify="left")
+        self.cookie_result.grid(row=2, column=1, sticky="we", pady=(2, 0))
+        theme.bind_wraplength(self.cookie_result, box, pad=160)
+        btn(box, t("settings.general.test_cookie"), self._test_cookie).grid(row=2, column=0, sticky="e", padx=(0, 8), pady=(2, 0))
 
     def _overlay_section(self, page, r):
         box = self._section(page, r, t("settings.general.sec_overlay"))
@@ -2524,15 +2561,15 @@ class GeneralSettingsTab(_BaseSettingsTab):
         self.vars[("ui", "show_avatars")] = tk.BooleanVar(
             value=bool(self.config.get("ui", "show_avatars", default=True)))
         ttk.Checkbutton(box, text=t("settings.general.show_avatars"), variable=self.vars[("ui", "show_avatars")],
-                        command=self._on_flag).grid(row=1, column=1, sticky="w", pady=3)
+                        command=self._on_flag).grid(row=1, column=1, columnspan=2, sticky="w", pady=3)
         self.vars[("ui", "always_on_top")] = tk.BooleanVar(
             value=bool(self.config.get("ui", "always_on_top", default=True)))
         ttk.Checkbutton(box, text=t("settings.general.always_on_top"), variable=self.vars[("ui", "always_on_top")],
-                        command=self._on_flag).grid(row=2, column=1, sticky="w", pady=3)
+                        command=self._on_flag).grid(row=2, column=1, columnspan=2, sticky="w", pady=3)
 
         ttk.Label(box, text=t("settings.general.max_rows")).grid(row=3, column=0, sticky="e", padx=(0, 8), pady=3)
         row_box = ttk.Frame(box)
-        row_box.grid(row=3, column=1, sticky="w", pady=3)
+        row_box.grid(row=3, column=1, columnspan=2, sticky="we", pady=3)
         max_rows_val = str(self.config.get("ui", "overlay_max_rows", default=20) or 20)
         self.vars[("ui", "overlay_max_rows")] = tk.StringVar(value=max_rows_val)
         spin = ttk.Spinbox(row_box, from_=3, to=100, width=6,
@@ -2540,24 +2577,28 @@ class GeneralSettingsTab(_BaseSettingsTab):
                            command=self._on_max_rows)
         spin.pack(side="left")
         self.vars[("ui", "overlay_max_rows")].trace_add("write", lambda *_: self._on_max_rows())
-        ttk.Label(row_box, text=t("settings.general.max_rows_hint")).pack(side="left", padx=(6, 0))
+        max_rows_hint = ttk.Label(row_box, text=t("settings.general.max_rows_hint"), justify="left")
+        max_rows_hint.pack(side="left", fill="x", expand=True, padx=(6, 0))
+        theme.bind_wraplength(max_rows_hint, row_box, pad=75)
 
         ttk.Label(box, text=t("settings.general.chip_lines")).grid(row=4, column=0, sticky="e", padx=(0, 8), pady=3)
         lines_box = ttk.Frame(box)
-        lines_box.grid(row=4, column=1, sticky="w", pady=3)
+        lines_box.grid(row=4, column=1, columnspan=2, sticky="we", pady=3)
         self._chip_lines_var = tk.StringVar(value=str(chip_lines_setting(self.config)))
         self._chip_lines_seg = segmented(
             lines_box, [(t("settings.general.chip_line_n", n=n), str(n)) for n in range(1, MAX_CHIP_LINES + 1)],
             self._chip_lines_var, on_change=self._on_chip_lines)
         self._chip_lines_seg.pack(side="left")
-        ttk.Label(lines_box, text=t("settings.general.chip_lines_hint", per_line=CHIPS_PER_LINE),
-                  style="Dim.TLabel").pack(side="left", padx=(8, 0))
+        chip_hint = ttk.Label(lines_box, text=t("settings.general.chip_lines_hint", per_line=CHIPS_PER_LINE),
+                              style="Dim.TLabel", justify="left")
+        chip_hint.pack(side="left", fill="x", expand=True, padx=(8, 0))
+        theme.bind_wraplength(chip_hint, lines_box, pad=220)
 
     def _osc_section(self, page, r):
         box = self._section(page, r, t("settings.general.sec_osc"))
         ttk.Label(box, text=t("settings.general.voice_threshold")).grid(row=0, column=0, sticky="e", padx=(0, 8), pady=3)
         th_row = ttk.Frame(box)
-        th_row.grid(row=0, column=1, sticky="w", pady=3)
+        th_row.grid(row=0, column=1, sticky="we", pady=3)
         key = ("presence", "voice_threshold")
         th_val = str(self.config.get(*key, default=0.05))
         var = tk.StringVar(value=th_val)
@@ -2565,11 +2606,14 @@ class GeneralSettingsTab(_BaseSettingsTab):
         ent = ttk.Entry(th_row, textvariable=var, width=8)
         ent.pack(side="left")
         var.trace_add("write", lambda *_: self._on_var(key))
-        ttk.Label(
+        th_hint = ttk.Label(
             th_row,
             text=t("settings.general.voice_threshold_hint"),
             style="Dim.TLabel",
-        ).pack(side="left", padx=(6, 0))
+            justify="left",
+        )
+        th_hint.pack(side="left", fill="x", expand=True, padx=(6, 0))
+        theme.bind_wraplength(th_hint, th_row, pad=90)
 
     def _data_section(self, page, r):
         box = self._section(page, r, t("settings.general.sec_data"))
@@ -2578,23 +2622,27 @@ class GeneralSettingsTab(_BaseSettingsTab):
         dir_entry = ttk.Entry(box, textvariable=self._data_dir_var, state="readonly")
         dir_entry.grid(row=0, column=1, sticky="we", pady=3)
 
-        btn_row = ttk.Frame(box)
-        btn_row.grid(row=1, column=1, sticky="w", pady=(4, 2))
-        btn(btn_row, "📂 " + t("settings.general.open_data_dir"), self._open_data_dir).pack(side="left")
-        btn(btn_row, t("settings.general.backup_now"), self._backup_now).pack(side="left", padx=(8, 0))
+        btn_row = _FlowFrame(box, hgap=8, vgap=6)
+        btn_row.grid(row=1, column=1, sticky="we", pady=(4, 2))
+        btn_row.add(btn(btn_row, "📂 " + t("settings.general.open_data_dir"), self._open_data_dir))
+        btn_row.add(btn(btn_row, t("settings.general.backup_now"), self._backup_now))
+        btn_row.relayout()
 
-        ttk.Label(
+        backup_desc = ttk.Label(
             box,
             text=t("settings.general.backup_desc"),
             style="Dim.TLabel",
-            wraplength=theme.px(520),
-        ).grid(row=2, column=1, sticky="w", pady=(4, 0))
+            justify="left",
+        )
+        backup_desc.grid(row=2, column=1, sticky="we", pady=(4, 0))
+        theme.bind_wraplength(backup_desc, box, pad=140)
 
     def _footer(self, page, r):
         box = ttk.Frame(page)
         box.grid(row=r, column=0, sticky="we")
-        self.status_label = ttk.Label(box, text=t("settings.radar.footer_hint"), style="Dim.TLabel")
-        self.status_label.pack(side="left", padx=(4, 0))
+        self.status_label = ttk.Label(box, text=t("settings.radar.footer_hint"), style="Dim.TLabel", justify="left")
+        self.status_label.pack(fill="x", padx=(4, 0))
+        theme.bind_wraplength(self.status_label, box, pad=12)
 
     def _open_data_dir(self):
         path = getattr(self.config, "data_dir", "")
@@ -2699,14 +2747,14 @@ class PluginsTab(ttk.Frame):
         self._reload_tree()
 
     def _build_toolbar(self):
-        bar = ttk.Frame(self)
+        bar = _FlowFrame(self, hgap=8, vgap=6)
         bar.grid(row=0, column=0, sticky="ew", padx=10, pady=(10, 6))
 
-        btn(bar, "🔄 " + t("plugins.reload"), self._reload_plugins).pack(side="left")
-        btn(bar, t("plugins.toggle"), self._toggle_selected).pack(side="left", padx=(8, 0))
-
-        btn(bar, "📂 " + t("plugins.open_dev"), self._open_dev_dir).pack(side="right")
-        btn(bar, "📂 " + t("plugins.open_user"), self._open_user_dir).pack(side="right", padx=(0, 8))
+        bar.add(btn(bar, "🔄 " + t("plugins.reload"), self._reload_plugins))
+        bar.add(btn(bar, t("plugins.toggle"), self._toggle_selected))
+        bar.add(btn(bar, "📂 " + t("plugins.open_user"), self._open_user_dir), gap_before=12)
+        bar.add(btn(bar, "📂 " + t("plugins.open_dev"), self._open_dev_dir))
+        bar.relayout()
 
     def _build_table(self):
         table_frame = ttk.Frame(self)
@@ -2716,19 +2764,14 @@ class PluginsTab(ttk.Frame):
 
         cols = ("enabled", "name", "id", "version", "source", "status")
         self.tree = ttk.Treeview(table_frame, columns=cols, show="headings", selectmode="browse")
-        self.tree.heading("enabled", text=t("plugins.col.enabled"))
-        self.tree.heading("name", text=t("plugins.col.name"))
-        self.tree.heading("id", text=t("plugins.col.id"))
-        self.tree.heading("version", text=t("plugins.col.version"))
-        self.tree.heading("source", text=t("plugins.col.source"))
-        self.tree.heading("status", text=t("plugins.col.status"))
-
-        self.tree.column("enabled", width=50, anchor="center")
-        self.tree.column("name", width=180, anchor="w")
-        self.tree.column("id", width=140, anchor="w")
-        self.tree.column("version", width=70, anchor="center")
-        self.tree.column("source", width=140, anchor="center")
-        self.tree.column("status", width=120, anchor="w")
+        theme.fit_tree_columns(self.tree, (
+            ("enabled", t("plugins.col.enabled"), 48, "center", False),
+            ("name", t("plugins.col.name"), 150, "w", True),
+            ("id", t("plugins.col.id"), 120, "w", False),
+            ("version", t("plugins.col.version"), 66, "center", False),
+            ("source", t("plugins.col.source"), 100, "center", False),
+            ("status", t("plugins.col.status"), 120, "w", True),
+        ))
 
         scrollbar = ttk.Scrollbar(table_frame, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=scrollbar.set)
@@ -2745,11 +2788,13 @@ class PluginsTab(ttk.Frame):
         self.lbl_name = ttk.Label(self.detail_frame, text="", font=(theme.FONT, 10, "bold"))
         self.lbl_name.pack(anchor="w")
 
-        self.lbl_desc = ttk.Label(self.detail_frame, text=t("plugins.select_hint"), wraplength=700, style="Dim.TLabel")
-        self.lbl_desc.pack(anchor="w", pady=(4, 2))
+        self.lbl_desc = ttk.Label(self.detail_frame, text=t("plugins.select_hint"), style="Dim.TLabel", justify="left")
+        self.lbl_desc.pack(anchor="w", fill="x", pady=(4, 2))
+        theme.bind_wraplength(self.lbl_desc, self.detail_frame, pad=20)
 
-        self.lbl_path = ttk.Label(self.detail_frame, text="", style="Dim.TLabel")
-        self.lbl_path.pack(anchor="w")
+        self.lbl_path = ttk.Label(self.detail_frame, text="", style="Dim.TLabel", justify="left")
+        self.lbl_path.pack(anchor="w", fill="x")
+        theme.bind_wraplength(self.lbl_path, self.detail_frame, pad=20)
 
     def _reload_tree(self):
         for item in self.tree.get_children():
@@ -2877,8 +2922,8 @@ class _ProfileCreateDialog(tk.Toplevel):
 
         btns = ttk.Frame(self, padding=(14, 0, 14, 12))
         btns.pack(fill="x")
-        ttk.Button(btns, text=t("common.cancel"), command=self._cancel).pack(side="right")
-        ttk.Button(btns, text=t("common.create"), style="Accent.TButton", command=self._confirm).pack(
+        btn(btns, t("common.cancel"), self._cancel, style="TButton").pack(side="right")
+        btn(btns, t("common.create"), self._confirm, style="Accent.TButton").pack(
             side="right", padx=(0, 8)
         )
 
@@ -2929,8 +2974,8 @@ class _ProfileRenameDialog(tk.Toplevel):
 
         btns = ttk.Frame(self, padding=(14, 0, 14, 12))
         btns.pack(fill="x")
-        ttk.Button(btns, text=t("common.cancel"), command=self._cancel).pack(side="right")
-        ttk.Button(btns, text=t("common.ok"), style="Accent.TButton", command=self._confirm).pack(
+        btn(btns, t("common.cancel"), self._cancel, style="TButton").pack(side="right")
+        btn(btns, t("common.ok"), self._confirm, style="Accent.TButton").pack(
             side="right", padx=(0, 8)
         )
 
@@ -2972,32 +3017,50 @@ class ProfilesTab(ttk.Frame):
         head.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         self.active_lbl = ttk.Label(head, text="", font=(theme.FONT, 10, "bold"))
         self.active_lbl.pack(anchor="w")
-        ttk.Label(
+        scope_lbl = ttk.Label(
             head,
             text=t("profiles.scope_desc"),
             style="Dim.TLabel",
-            wraplength=theme.px(740),
-        ).pack(anchor="w", pady=(2, 0))
+            justify="left",
+        )
+        scope_lbl.pack(anchor="w", fill="x", pady=(2, 0))
+        theme.bind_wraplength(scope_lbl, head, pad=8)
 
-        # ---- 操作栏 1：激活 / 新建 / 复制 / 重命名 / 删除 / 排序 ----
-        bar1 = ttk.Frame(self)
+        # ---- 操作栏 1：激活 / 新建 / 复制 / 重命名 / 删除 / 排序（自动换行） ----
+        bar1 = _FlowFrame(self, hgap=6, vgap=4)
         bar1.grid(row=1, column=0, sticky="ew", pady=(0, 4))
-        self.btn_activate = btn(bar1, t("common.activate"), self._on_activate, style="Accent.TButton")
-        self.btn_activate.pack(side="left")
-        btn(bar1, t("profiles.btn_new"), self._on_create).pack(side="left", padx=(8, 0))
-        btn(bar1, t("common.copy"), self._on_duplicate).pack(side="left", padx=(6, 0))
-        btn(bar1, t("common.rename"), self._on_rename).pack(side="left", padx=(6, 0))
-        btn(bar1, t("common.delete"), self._on_delete).pack(side="left", padx=(6, 0))
-        btn(bar1, t("common.move_up"), lambda: self._on_move(-1)).pack(side="left", padx=(14, 0))
-        btn(bar1, t("common.move_down"), lambda: self._on_move(1)).pack(side="left", padx=(6, 0))
+        self.btn_activate = bar1.add(btn(bar1, t("common.activate"), self._on_activate, style="Accent.TButton"))
+        bar1.add(btn(bar1, t("profiles.btn_new"), self._on_create), gap_before=2)
+        bar1.add(btn(bar1, t("common.copy"), self._on_duplicate))
+        bar1.add(btn(bar1, t("common.rename"), self._on_rename))
+        bar1.add(btn(bar1, t("common.delete"), self._on_delete))
+        bar1.add(btn(bar1, t("common.move_up"), lambda: self._on_move(-1)), gap_before=8)
+        bar1.add(btn(bar1, t("common.move_down"), lambda: self._on_move(1)))
+        bar1.relayout()
 
         # ---- 操作栏 2：整套导入导出 + 状态提示 ----
         bar2 = ttk.Frame(self)
         bar2.grid(row=2, column=0, sticky="ew", pady=(0, 8))
-        btn(bar2, t("profiles.btn_export"), self._on_export).pack(side="left")
-        btn(bar2, t("profiles.btn_import"), self._on_import).pack(side="left", padx=(6, 0))
-        self.status_label = ttk.Label(bar2, text=t("profiles.dblclick_hint"), style="Dim.TLabel")
-        self.status_label.pack(side="right", padx=(8, 0))
+        bar2_btns = ttk.Frame(bar2)
+        bar2_btns.pack(side="left")
+        btn(bar2_btns, t("profiles.btn_export"), self._on_export).pack(side="left")
+        btn(bar2_btns, t("profiles.btn_import"), self._on_import).pack(side="left", padx=(6, 0))
+        self.status_label = ttk.Label(bar2, text=t("profiles.dblclick_hint"), style="Dim.TLabel",
+                                      anchor="e", justify="right")
+        self.status_label.pack(side="right", fill="x", expand=True, padx=(10, 0))
+
+        def _sync_bar2_wrap(_event=None):
+            try:
+                if not bar2.winfo_exists() or not self.status_label.winfo_exists():
+                    return
+                bw = bar2.winfo_width()
+                lw = bar2_btns.winfo_reqwidth()
+                if bw > 1:
+                    self.status_label.configure(wraplength=max(theme.px(120), bw - lw - theme.px(20)))
+            except tk.TclError:
+                pass
+
+        bar2.bind("<Configure>", _sync_bar2_wrap, add="+")
 
         # ---- 配置文件列表 ----
         table_frame = ttk.Frame(self)
@@ -3007,15 +3070,13 @@ class ProfilesTab(ttk.Frame):
 
         cols = ("active", "name", "radar_cnt", "status_cnt", "reminder_cnt")
         self.tree = ttk.Treeview(table_frame, columns=cols, show="headings", height=7, selectmode="browse")
-        for col, text, width, anchor in (
-            ("active", t("profiles.col.active"), theme.px(74), "center"),
-            ("name", t("profiles.col.name"), theme.px(210), "w"),
-            ("radar_cnt", t("profiles.col.radar"), theme.px(130), "w"),
-            ("status_cnt", t("profiles.col.status"), theme.px(130), "w"),
-            ("reminder_cnt", t("profiles.col.reminder"), theme.px(130), "w"),
-        ):
-            self.tree.heading(col, text=text)
-            self.tree.column(col, width=width, anchor=anchor)
+        theme.fit_tree_columns(self.tree, (
+            ("active", t("profiles.col.active"), 72, "center", False),
+            ("name", t("profiles.col.name"), 180, "w", True),
+            ("radar_cnt", t("profiles.col.radar"), 115, "w", False),
+            ("status_cnt", t("profiles.col.status"), 115, "w", False),
+            ("reminder_cnt", t("profiles.col.reminder"), 115, "w", False),
+        ))
         self.tree.tag_configure("active_profile", background="#25384d")
 
         scroll = ttk.Scrollbar(table_frame, orient="vertical", command=self.tree.yview)

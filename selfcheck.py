@@ -2084,11 +2084,12 @@ def test_mainwindow_tabs():
         # 规则页新增按钮自动换行（窄宽下折行且所有按钮均在容器宽度内、无裁剪）
         root.update()
         add_bar = win.rule_editor.add_bar
-        add_bar.relayout(width=360)
+        narrow_w = 240
+        add_bar.relayout(width=narrow_w)
         root.update_idletasks()
         placed = [(int(w.place_info()["x"]), int(w.place_info()["y"]), w.winfo_reqwidth()) for w, _ in add_bar._items]
         ys = {y for _, y, _ in placed}
-        all_inside = all(x >= 0 and x + rw <= 360 for x, _, rw in placed)
+        all_inside = all(x >= 0 and x + rw <= narrow_w for x, _, rw in placed)
         check("窄宽下规则新增按钮自动换行且全部按钮在可视范围内",
               len(placed) >= 6 and len(ys) >= 2 and all_inside, repr(placed))
         narrow_h = int(add_bar.cget("height"))
@@ -3408,6 +3409,147 @@ def test_db_lock_handling():
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+def test_multilang_ui_layout():
+    print("== 多语言界面布局防挤压与截断校验（en / zh / ja / ko） ==")
+    import tkinter as tk
+    import theme
+    import i18n
+    import config as config_mod
+    from cache_store import CacheStore
+    from matcher import Matcher
+    from presence_osc import PresenceOSC
+    from presence_engine import PresenceEngine
+    from main_window import MainWindow
+
+    tmpdir = tempfile.mkdtemp(prefix="vrc_layout_test_")
+    root = tk.Tk()
+    try:
+        theme.init_scaling(root)
+        theme.apply_dark_style(root)
+        root.withdraw()
+
+        cfg = config_mod.Config(os.path.join(tmpdir, "cfg.json"))
+        cfg.set([
+            {
+                "id": "s_spec",
+                "name": "Specific Users",
+                "enabled": True,
+                "conditions": [{
+                    "type": "specific_users_in_room",
+                    "mode": "any",
+                    "users": [
+                        {"user_id": "usr_1", "name": "LongDisplayNameOne"},
+                        {"user_id": "usr_2", "name": "LongDisplayNameTwo"},
+                        {"user_id": "usr_3", "name": "ThirdUser"},
+                    ],
+                }],
+                "status": "busy",
+                "status_text": "Busy right now",
+                "overlay_text": "Busy",
+                "hold_seconds": 30,
+                "is_fallback": False,
+            },
+            {
+                "id": "s_fb",
+                "name": "Default",
+                "enabled": True,
+                "conditions": [],
+                "status": "join me",
+                "status_text": "",
+                "overlay_text": "Join Me",
+                "hold_seconds": 0,
+                "is_fallback": True,
+            },
+        ], "presence", "status_rules")
+
+        cache = CacheStore(os.path.join(tmpdir, "cache.db"))
+        matcher = Matcher(cfg, cache, api=None)
+        osc = PresenceOSC(voice_threshold=0.05)
+        engine = PresenceEngine(cfg, osc, matcher=matcher, api=None, vrc_running_fn=lambda: False)
+        win = MainWindow(root, cfg, matcher, apply_hooks=[], presence_engine=engine)
+        win.top.geometry("%dx%d+30000+30000" % (int(820 * theme.SCALE), int(640 * theme.SCALE)))
+
+        def _collect_buttons(container):
+            out = []
+            for ch in container.winfo_children():
+                if ch.winfo_class() == "TButton":
+                    out.append(ch)
+                out.extend(_collect_buttons(ch))
+            return out
+
+        for lang in ("en", "zh", "ja", "ko"):
+            win.set_language(lang)
+            win.top.geometry("%dx%d+30000+30000" % (int(820 * theme.SCALE), int(640 * theme.SCALE)))
+            root.update()
+
+            # 1. 雷达设置页：底部 4 个按钮不挤压且均完整可见
+            win.select_tab("radar")
+            win.radar_notebook.select(3)
+            root.update()
+            r_btns = _collect_buttons(win.radar_settings_tab)
+            squeezed_r = [
+                b.cget("text") for b in r_btns
+                if (not b.winfo_ismapped()) or b.winfo_width() < b.winfo_reqwidth() - 2
+            ]
+            check("[%s] 雷达设置页所有按钮完整可见且未被挤压" % lang,
+                  len(r_btns) >= 4 and not squeezed_r, repr(squeezed_r))
+
+            # 2. 插件页：按钮无重复图标且未被挤压
+            win.radar_notebook.select(2)
+            root.update()
+            p_btns = _collect_buttons(win.plugins_tab)
+            dup_icons = [
+                b.cget("text") for b in p_btns
+                if "📂 📂" in b.cget("text") or "🔄 🔄" in b.cget("text")
+            ]
+            squeezed_p = [
+                b.cget("text") for b in p_btns
+                if (not b.winfo_ismapped()) or b.winfo_width() < b.winfo_reqwidth() - 2
+            ]
+            check("[%s] 插件页按钮无重复图标且未被挤压" % lang,
+                  not dup_icons and not squeezed_p, repr((dup_icons, squeezed_p)))
+
+            # 3. 房间状态表：所有列头宽度足以容纳本地化标题
+            win.radar_notebook.select(1)
+            root.update()
+            clipped_hdrs = []
+            for col in win.status_tab.tree.cget("columns"):
+                htxt = win.status_tab.tree.heading(col, "text")
+                col_w = int(win.status_tab.tree.column(col, "width"))
+                if theme.measure_text(htxt, win.status_tab.tree, size=9) + theme.px(8) > col_w:
+                    clipped_hdrs.append((col, htxt, col_w))
+            check("[%s] 房间状态表列头完整显示不被截断" % lang, not clipped_hdrs, repr(clipped_hdrs))
+
+            # 4. 状态切换页：指定玩家条件中的「搜索添加」与「清空」按钮不被长名单挤出
+            win.select_tab("presence")
+            win.presence_tab.sub_notebook.select(0)
+            win.presence_tab.status_tree.selection_set("s_spec")
+            win.presence_tab._on_select_status_rule()
+            root.update()
+            cond_btns = _collect_buttons(win.presence_tab._status_cond_editor.inner)
+            squeezed_c = [
+                b.cget("text") for b in cond_btns
+                if (not b.winfo_ismapped()) or b.winfo_width() < b.winfo_reqwidth() - 2
+            ]
+            check("[%s] 指定玩家条件按钮在长名单下仍完整可见" % lang,
+                  len(cond_btns) >= 3 and not squeezed_c, repr(squeezed_c))
+
+        win.top.destroy()
+        cache.close()
+    finally:
+        try:
+            for aid in root.tk.call("after", "info"):
+                try:
+                    root.after_cancel(aid)
+                except Exception:
+                    pass
+            root.update()
+        except Exception:
+            pass
+        root.destroy()
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def run():
     from unittest.mock import patch
     import i18n
@@ -3444,6 +3586,7 @@ def run():
         test_plugins_and_placeholders()
         test_detail_mutuals_and_avatar()
     test_i18n()
+    test_multilang_ui_layout()
     print("\n结果: %d 通过, %d 失败" % (PASS, FAIL))
     return FAIL == 0
 

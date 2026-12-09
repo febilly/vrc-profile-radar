@@ -73,9 +73,7 @@ def _instance_from_display(display_text):
     return "public"
 
 
-def _btn(parent, text, command, style="Tool.TButton"):
-    units = sum(2 if ord(c) > 127 else 1 for c in text)
-    return ttk.Button(parent, text=text, command=command, style=style, width=units + 2)
+_btn = theme.btn
 
 
 def _fmt_duration(seconds):
@@ -131,7 +129,7 @@ class ConditionListEditor(ttk.Frame):
         self._add_var = tk.StringVar(value=self._spec_labels[0] if self._spec_labels else "")
         self._add_combo = ttk.Combobox(
             add_box, textvariable=self._add_var, values=self._spec_labels,
-            state="readonly", width=26,
+            state="readonly", width=theme.combo_width(self._spec_labels, add_box, min_w=20, max_w=38),
         )
         self._add_combo.pack(side="left")
         _btn(add_box, t("presence.cond_ui.add_btn"), self._add_condition).pack(side="left", padx=(6, 0))
@@ -205,7 +203,7 @@ class ConditionListEditor(ttk.Frame):
             # 左侧实时命中指示（绿 ✓ / 红 ✕ + 当前值）
             status_lbl = tk.Label(
                 card, text=t("presence.cond_ui.evaluating"), bg=BG_CARD, fg=FG_DIM,
-                font=(theme.FONT, 9, "bold"), width=18, anchor="w", padx=6,
+                font=(theme.FONT, 9, "bold"), width=16, anchor="w", padx=6,
             )
             status_lbl.pack(side="left", pady=4)
 
@@ -291,7 +289,11 @@ class ConditionListEditor(ttk.Frame):
             label_txt, t_lbl, f_lbl = titles[ctype]
             self._lbl(parent, label_txt).pack(side="left")
             var = tk.StringVar(value=t_lbl if bool(cond.get("value", True)) else f_lbl)
-            cb = ttk.Combobox(parent, textvariable=var, values=[t_lbl, f_lbl], width=8, state="readonly")
+            cb = ttk.Combobox(
+                parent, textvariable=var, values=[t_lbl, f_lbl],
+                width=theme.combo_width([t_lbl, f_lbl], parent, min_w=6, max_w=16),
+                state="readonly",
+            )
             cb.pack(side="left", padx=6)
             var.trace_add("write", lambda *_: (
                 cond.__setitem__("value", var.get() == t_lbl),
@@ -310,7 +312,12 @@ class ConditionListEditor(ttk.Frame):
             self._lbl(parent, t("presence.cond_ui.instance_type")).pack(side="left")
             cur_val = str(cond.get("value", "public"))
             var = tk.StringVar(value=instance_type_label(cur_val))
-            cb = ttk.Combobox(parent, textvariable=var, values=_instance_display_list(), width=18, state="readonly")
+            inst_vals = _instance_display_list()
+            cb = ttk.Combobox(
+                parent, textvariable=var, values=inst_vals,
+                width=theme.combo_width(inst_vals, parent, min_w=12, max_w=24),
+                state="readonly",
+            )
             cb.pack(side="left", padx=6)
             var.trace_add("write", lambda *_: (
                 cond.__setitem__("value", _instance_from_display(var.get())),
@@ -341,19 +348,26 @@ class ConditionListEditor(ttk.Frame):
                 self._dim(parent, unit_f).pack(side="left", padx=(4, 0))
 
         elif ctype == "specific_users_in_room":
-            self._lbl(parent, t("presence.cond_ui.specific_users")).pack(side="left")
+            # 分两行布局：首行放条件与操作按钮，次行展示已选名单（自动换行），避免长名单把按钮挤出可视区
+            top_row = tk.Frame(parent, bg=BG_CARD)
+            top_row.pack(fill="x")
+            self._lbl(top_row, t("presence.cond_ui.specific_users")).pack(side="left")
             any_lbl = t("presence.cond_ui.specific_any")
             all_lbl = t("presence.cond_ui.specific_all")
             mode_var = tk.StringVar(value=all_lbl if cond.get("mode") == "all" else any_lbl)
-            cb = ttk.Combobox(parent, textvariable=mode_var, values=[any_lbl, all_lbl], width=10, state="readonly")
+            cb = ttk.Combobox(
+                top_row, textvariable=mode_var, values=[any_lbl, all_lbl],
+                width=theme.combo_width([any_lbl, all_lbl], top_row, min_w=8, max_w=18),
+                state="readonly",
+            )
             cb.pack(side="left", padx=4)
             mode_var.trace_add("write", lambda *_: (
                 cond.__setitem__("mode", "all" if mode_var.get() == all_lbl else "any"),
                 self._emit_change(immediate=True),
             ))
 
-            users_lbl = self._dim(parent, "")
-            users_lbl.pack(side="left", padx=4)
+            users_lbl = tk.Label(parent, text="", bg=BG_CARD, fg=FG_DIM, font=(theme.FONT, 9),
+                                 anchor="w", justify="left")
 
             def sync_users_lbl():
                 ulist = cond.get("users") or []
@@ -363,8 +377,6 @@ class ConditionListEditor(ttk.Frame):
                     names = [u.get("name") or u.get("user_id", "?") for u in ulist[:2]]
                     tail = t("presence.cond_ui.specific_more", count=len(ulist)) if len(ulist) > 2 else ""
                     users_lbl.config(text=i18n.list_sep().join(names) + tail)
-
-            sync_users_lbl()
 
             def pick_user():
                 from user_search_dialog import UserSearchDialog
@@ -387,8 +399,12 @@ class ConditionListEditor(ttk.Frame):
                 sync_users_lbl()
                 self._emit_change(immediate=True)
 
-            _btn(parent, t("common.search_add"), pick_user).pack(side="left", padx=(4, 2))
-            _btn(parent, t("common.clear"), clear_users).pack(side="left")
+            _btn(top_row, t("common.search_add"), pick_user).pack(side="left", padx=(4, 2))
+            _btn(top_row, t("common.clear"), clear_users).pack(side="left")
+
+            users_lbl.pack(fill="x", anchor="w", pady=(2, 0))
+            theme.bind_wraplength(users_lbl, parent, pad=12, min_w=100)
+            sync_users_lbl()
 
         elif ctype == "radar_matches_count":
             self._lbl(parent, t("presence.cond_ui.radar_rule")).pack(side="left")
@@ -397,8 +413,12 @@ class ConditionListEditor(ttk.Frame):
             cur_rid = str(cond.get("rule_id") or "")
             cur_lbl = id_to_lbl.get(cur_rid, t("presence.sum.any_radar_rule") if not cur_rid else cur_rid)
             var = tk.StringVar(value=cur_lbl)
-            cb = ttk.Combobox(parent, textvariable=var, values=[lbl for _, lbl in self._radar_choices],
-                              width=18, state="readonly")
+            radar_vals = [lbl for _, lbl in self._radar_choices]
+            cb = ttk.Combobox(
+                parent, textvariable=var, values=radar_vals,
+                width=theme.combo_width(radar_vals, parent, min_w=16, max_w=26),
+                state="readonly",
+            )
             cb.pack(side="left", padx=4)
             var.trace_add("write", lambda *_: (
                 cond.__setitem__("rule_id", lbl_to_id.get(var.get(), "")),
@@ -455,9 +475,12 @@ class SensorStatusStrip(ttk.Frame):
         self.detail_text = ""
         self._feedback_until = 0.0
 
+        self._pills_row = ttk.Frame(self)
+        self._pills_row.pack(fill="x")
+
         dot_sz = theme.px(8)
         for key in self._keys:
-            pill = ttk.Frame(self)
+            pill = ttk.Frame(self._pills_row)
             pill.pack(side="left", padx=(0, 14))
             c = tk.Canvas(pill, width=dot_sz, height=dot_sz, bg=BG, highlightthickness=0)
             c.pack(side="left", padx=(0, 4))
@@ -467,8 +490,18 @@ class SensorStatusStrip(ttk.Frame):
             for w in (pill, c, lbl):
                 theme.add_tooltip(w, lambda: self.detail_text)
 
-        self.warn_lbl = ttk.Label(self, text="", foreground=WARN)
-        self.warn_lbl.pack(side="left", padx=(6, 0))
+        self.warn_lbl = ttk.Label(self, text="", foreground=WARN, justify="left", anchor="w")
+        theme.bind_wraplength(self.warn_lbl, self, pad=8)
+
+    def _set_warn(self, text, color=WARN):
+        txt = str(text or "")
+        self.warn_lbl.config(text=txt, foreground=color)
+        if txt:
+            if not self.warn_lbl.winfo_ismapped():
+                self.warn_lbl.pack(fill="x", pady=(4, 0))
+        else:
+            if self.warn_lbl.winfo_ismapped():
+                self.warn_lbl.pack_forget()
 
     def _set_pill(self, key, text, color):
         entry = self._pills.get(key)
@@ -482,7 +515,7 @@ class SensorStatusStrip(ttk.Frame):
 
     def show_feedback(self, text, color=OK, duration=4.0):
         self._feedback_until = time.monotonic() + float(duration)
-        self.warn_lbl.config(text=text, foreground=color)
+        self._set_warn(text, color)
 
     def refresh(self, st, include_pause=False, include_cookie=False):
         osc = st.get("osc") or {}
@@ -546,22 +579,22 @@ class SensorStatusStrip(ttk.Frame):
 
         # 按优先级显示最相关的告警（临时导入/导出反馈期间不覆盖）
         if include_pause and st.get("manual_override_paused"):
-            self.warn_lbl.config(text=t("presence.warn.manual_pause"), foreground=WARN)
+            self._set_warn(t("presence.warn.manual_pause"), WARN)
         elif include_pause and st.get("timed_pause_remaining", 0) > 0:
-            self.warn_lbl.config(
-                text=t("presence.warn.timed_pause", rem=_fmt_duration(st["timed_pause_remaining"])),
-                foreground=WARN,
+            self._set_warn(
+                t("presence.warn.timed_pause", rem=_fmt_duration(st["timed_pause_remaining"])),
+                WARN,
             )
         elif vrc_on and not osc.get("osc_online"):
-            self.warn_lbl.config(text=t("presence.warn.no_osc"), foreground=WARN)
+            self._set_warn(t("presence.warn.no_osc"), WARN)
         elif vrc_on and not osc.get("voice_received"):
-            self.warn_lbl.config(text=t("presence.warn.no_voice"), foreground=WARN)
+            self._set_warn(t("presence.warn.no_voice"), WARN)
         elif include_cookie and st.get("api_error"):
-            self.warn_lbl.config(text="⚠ %s" % st["api_error"], foreground=ERR)
+            self._set_warn("⚠ %s" % st["api_error"], ERR)
         elif osc.get("start_error"):
-            self.warn_lbl.config(text=t("presence.warn.osc_error", err=osc["start_error"]), foreground=ERR)
+            self._set_warn(t("presence.warn.osc_error", err=osc["start_error"]), ERR)
         elif time.monotonic() >= self._feedback_until:
-            self.warn_lbl.config(text="")
+            self._set_warn("")
 
 
 class _EngineRuleTab(ttk.Frame):
@@ -696,19 +729,9 @@ class PresenceTab(_EngineRuleTab):
         box = ttk.Frame(self, padding=(4, 2, 4, 6))
         box.pack(fill="x")
 
-        # 第 1 行：状态灯 + 目标状态（大字）+ 命中规则（小字）；右侧暂停/恢复 + 更多菜单
+        # 第 1 行：状态灯 + 目标状态（大字）+ 命中规则（小字）；右侧暂停/恢复 + 更多菜单（右侧控件先 pack 防挤压）
         row0 = ttk.Frame(box)
         row0.pack(fill="x")
-        dot_sz = theme.px(12)
-        self._dot_size = dot_sz
-        self.live_dot = tk.Canvas(row0, width=dot_sz, height=dot_sz, bg=BG, highlightthickness=0)
-        self.live_dot.pack(side="left", padx=(0, 8))
-        self._draw_dot("#888888")
-        self.live_status_lbl = ttk.Label(row0, text=t("presence.ui.initializing"), style="Head.TLabel",
-                                         font=(theme.FONT, 13, "bold"))
-        self.live_status_lbl.pack(side="left")
-        self.live_rule_lbl = ttk.Label(row0, text="", style="Dim.TLabel")
-        self.live_rule_lbl.pack(side="left", padx=(10, 0))
 
         more_btn, self._more_menu = self._make_more_menu_btn(
             row0,
@@ -720,9 +743,19 @@ class PresenceTab(_EngineRuleTab):
         )
         more_btn.pack(side="right")
 
-        self.pause_btn = ttk.Button(row0, text=t("presence.ui.pause_30"), style="Tool.TButton", width=18,
-                                    command=self._on_pause_toggle)
+        self.pause_btn = _btn(row0, t("presence.ui.pause_30"), self._on_pause_toggle)
         self.pause_btn.pack(side="right", padx=(0, 6))
+
+        dot_sz = theme.px(12)
+        self._dot_size = dot_sz
+        self.live_dot = tk.Canvas(row0, width=dot_sz, height=dot_sz, bg=BG, highlightthickness=0)
+        self.live_dot.pack(side="left", padx=(0, 8))
+        self._draw_dot("#888888")
+        self.live_status_lbl = ttk.Label(row0, text=t("presence.ui.initializing"), style="Head.TLabel",
+                                         font=(theme.FONT, 13, "bold"))
+        self.live_status_lbl.pack(side="left")
+        self.live_rule_lbl = ttk.Label(row0, text="", style="Dim.TLabel")
+        self.live_rule_lbl.pack(side="left", padx=(10, 0))
 
         # 第 2 行：连接状态小圆点（VRChat / OSC / 说话检测 / Cookie）+ 警告区
         self.sensor_strip = SensorStatusStrip(box, keys=("vrc", "osc", "voice", "cookie"))
@@ -822,18 +855,22 @@ class PresenceTab(_EngineRuleTab):
         theme.add_tooltip(order_tip, t("presence.ui.order_tip"))
 
         cols = ("active", "enabled", "name", "status", "hold", "summary")
-        self.status_tree = ttk.Treeview(self.status_rules_frame, columns=cols, show="headings", height=4, selectmode="browse")
-        for col, text, w in (
-            ("active", t("presence.ui.col.active"), theme.px(38)),
-            ("enabled", t("presence.ui.col.enabled"), theme.px(42)),
-            ("name", t("presence.ui.col.name"), theme.px(130)),
-            ("status", t("presence.ui.col.target"), theme.px(110)),
-            ("hold", t("presence.ui.col.hold"), theme.px(55)),
-            ("summary", t("presence.ui.col.conds"), theme.px(300)),
-        ):
-            self.status_tree.heading(col, text=text)
-            self.status_tree.column(col, width=w, anchor="w")
-        self.status_tree.pack(fill="x")
+        tree_wrap = ttk.Frame(self.status_rules_frame)
+        tree_wrap.pack(fill="x")
+        tree_wrap.columnconfigure(0, weight=1)
+        self.status_tree = ttk.Treeview(tree_wrap, columns=cols, show="headings", height=4, selectmode="browse")
+        theme.fit_tree_columns(self.status_tree, (
+            ("active", t("presence.ui.col.active"), 38, "w", False),
+            ("enabled", t("presence.ui.col.enabled"), 46, "w", False),
+            ("name", t("presence.ui.col.name"), 120, "w", False),
+            ("status", t("presence.ui.col.target"), 104, "w", False),
+            ("hold", t("presence.ui.col.hold"), 56, "w", False),
+            ("summary", t("presence.ui.col.conds"), 260, "w", True),
+        ))
+        st_scroll = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.status_tree.yview)
+        self.status_tree.configure(yscrollcommand=st_scroll.set)
+        self.status_tree.grid(row=0, column=0, sticky="nsew")
+        st_scroll.grid(row=0, column=1, sticky="ns")
         self.status_tree.tag_configure("active_rule", background="#25384d")
         self.status_tree.tag_configure("dim", foreground=FG_DIM)
         self.status_tree.bind("<<TreeviewSelect>>", self._on_select_status_rule)
@@ -955,55 +992,65 @@ class PresenceTab(_EngineRuleTab):
         is_fb = bool(rule.get("is_fallback"))
         self._status_form_rule_id = rid
 
-        # Row 0: 名称 / 目标状态 / 保持时间 / 启用
+        # Row 0: 名称 / 目标状态 / 启用
         ttk.Label(form, text=t("presence.ui.lbl.rule_name")).grid(row=0, column=0, sticky="e", padx=(0, 6), pady=3)
         name_var = tk.StringVar(value=rule.get("name", ""))
-        ttk.Entry(form, textvariable=name_var, width=16).grid(row=0, column=1, sticky="we", pady=3)
+        ttk.Entry(form, textvariable=name_var, width=14).grid(row=0, column=1, sticky="we", pady=3)
 
         ttk.Label(form, text=t("presence.ui.lbl.target_status")).grid(row=0, column=2, sticky="e", padx=(10, 6), pady=3)
         st_box = ttk.Frame(form)
         st_box.grid(row=0, column=3, sticky="we", pady=3)
-        status_var = tk.StringVar(value=status_label(rule.get("status", "join me")))
-        ttk.Combobox(st_box, textvariable=status_var, values=_status_display_list(),
-                     width=20, state="readonly").pack(side="left")
-
-        ttk.Label(st_box, text=t("presence.ui.lbl.hold_sec")).pack(side="left", padx=(10, 4))
-        hold_var = tk.StringVar(value=str(rule.get("hold_seconds", 0)))
-        ttk.Entry(st_box, textvariable=hold_var, width=6).pack(side="left")
-
         en_var = tk.BooleanVar(value=bool(rule.get("enabled", True)))
         en_chk = ttk.Checkbutton(st_box, text=t("common.enabled"), variable=en_var,
                                  state="disabled" if is_fb else "normal",
                                  command=lambda: flush_now())
-        en_chk.pack(side="left", padx=(10, 0))
+        en_chk.pack(side="right", padx=(8, 0))
+        status_vals = _status_display_list()
+        status_var = tk.StringVar(value=status_label(rule.get("status", "join me")))
+        ttk.Combobox(
+            st_box, textvariable=status_var, values=status_vals,
+            width=theme.combo_width(status_vals, st_box, min_w=18, max_w=28),
+            state="readonly",
+        ).pack(side="left", fill="x", expand=True)
 
-        # Row 1: VRChat 状态文字 (32字上限提示) & 悬浮窗文字
+        # Row 1: VRChat 状态文字 (32字上限提示) & 悬浮窗文字 + 保持时间
         ttk.Label(form, text=t("presence.ui.lbl.vrc_text")).grid(row=1, column=0, sticky="e", padx=(0, 6), pady=3)
         st_text_box = ttk.Frame(form)
         st_text_box.grid(row=1, column=1, sticky="we", pady=3)
         st_text_var = tk.StringVar(value=rule.get("status_text", ""))
-        ttk.Entry(st_text_box, textvariable=st_text_var, width=18).pack(side="left", fill="x", expand=True)
         len_lbl = ttk.Label(st_text_box, text="%d/32" % len(st_text_var.get()), style="Dim.TLabel")
-        len_lbl.pack(side="left", padx=(4, 0))
+        len_lbl.pack(side="right", padx=(4, 0))
+        ttk.Entry(st_text_box, textvariable=st_text_var, width=14).pack(side="left", fill="x", expand=True)
 
         ttk.Label(form, text=t("presence.ui.lbl.overlay_text")).grid(row=1, column=2, sticky="e", padx=(10, 6), pady=3)
+        ov_box = ttk.Frame(form)
+        ov_box.grid(row=1, column=3, sticky="we", pady=3)
+        hold_var = tk.StringVar(value=str(rule.get("hold_seconds", 0)))
+        ttk.Entry(ov_box, textvariable=hold_var, width=5).pack(side="right")
+        ttk.Label(ov_box, text=t("presence.ui.lbl.hold_sec")).pack(side="right", padx=(8, 4))
         ov_text_var = tk.StringVar(value=rule.get("overlay_text", ""))
-        ttk.Entry(form, textvariable=ov_text_var, width=22).grid(row=1, column=3, sticky="we", pady=3)
+        ttk.Entry(ov_box, textvariable=ov_text_var, width=14).pack(side="left", fill="x", expand=True)
 
-        # Row 2: 占位符提示
-        ttk.Label(
+        # Row 2: 占位符提示（随宽自动换行，避免英文/日文截断）
+        ph_lbl = ttk.Label(
             form,
             text=t("presence.ui.placeholders"),
             style="Dim.TLabel",
-        ).grid(row=2, column=1, columnspan=3, sticky="w", pady=(0, 4))
+            justify="left",
+        )
+        ph_lbl.grid(row=2, column=1, columnspan=3, sticky="we", pady=(0, 4))
+        theme.bind_wraplength(ph_lbl, form, pad=130)
 
         cond_editor = None
         if is_fb:
-            ttk.Label(
+            fb_lbl = ttk.Label(
                 form,
                 text=t("presence.ui.fallback_note"),
                 style="Dim.TLabel",
-            ).grid(row=3, column=1, columnspan=3, sticky="w", pady=12)
+                justify="left",
+            )
+            fb_lbl.grid(row=3, column=1, columnspan=3, sticky="we", pady=12)
+            theme.bind_wraplength(fb_lbl, form, pad=130)
             self._status_cond_editor = None
         else:
             cond_editor = ConditionListEditor(
@@ -1073,19 +1120,22 @@ class PresenceTab(_EngineRuleTab):
         self.history_count_lbl.pack(side="right")
 
         cols = ("time", "rule", "change", "reason")
-        self.history_tree = ttk.Treeview(self.history_frame, columns=cols, show="headings", selectmode="none")
-        for col, text, w in (
-            ("time", t("presence.ui.hcol.time"), theme.px(80)),
-            ("rule", t("presence.ui.hcol.rule"), theme.px(130)),
-            ("change", t("presence.ui.hcol.change"), theme.px(260)),
-            ("reason", t("presence.ui.hcol.reason"), theme.px(240)),
-        ):
-            self.history_tree.heading(col, text=text)
-            self.history_tree.column(col, width=w, anchor="w")
-        scroll = ttk.Scrollbar(self.history_frame, orient="vertical", command=self.history_tree.yview)
+        table_frame = ttk.Frame(self.history_frame)
+        table_frame.pack(fill="both", expand=True)
+        table_frame.rowconfigure(0, weight=1)
+        table_frame.columnconfigure(0, weight=1)
+
+        self.history_tree = ttk.Treeview(table_frame, columns=cols, show="headings", selectmode="none")
+        theme.fit_tree_columns(self.history_tree, (
+            ("time", t("presence.ui.hcol.time"), 76, "w", False),
+            ("rule", t("presence.ui.hcol.rule"), 120, "w", False),
+            ("change", t("presence.ui.hcol.change"), 210, "w", True),
+            ("reason", t("presence.ui.hcol.reason"), 210, "w", True),
+        ))
+        scroll = ttk.Scrollbar(table_frame, orient="vertical", command=self.history_tree.yview)
         self.history_tree.configure(yscrollcommand=scroll.set)
-        self.history_tree.pack(side="left", fill="both", expand=True)
-        scroll.pack(side="right", fill="y")
+        self.history_tree.grid(row=0, column=0, sticky="nsew")
+        scroll.grid(row=0, column=1, sticky="ns")
 
     def _clear_history(self):
         self.engine.clear_history()
@@ -1283,15 +1333,6 @@ class ReminderTab(_EngineRuleTab):
 
         row0 = ttk.Frame(box)
         row0.pack(fill="x")
-        self.reminder_var = tk.BooleanVar(value=self.engine.is_reminder_enabled())
-        ttk.Checkbutton(
-            row0, text=t("presence.rem.enable"), variable=self.reminder_var,
-            command=self._on_reminder_toggle,
-        ).pack(side="left")
-
-        self.summary_lbl = ttk.Label(row0, text="", style="Dim.TLabel")
-        self.summary_lbl.pack(side="left", padx=(12, 0))
-
         more_btn, self._more_menu = self._make_more_menu_btn(
             row0,
             tooltip=t("presence.rem.more_tip"),
@@ -1301,6 +1342,15 @@ class ReminderTab(_EngineRuleTab):
             ],
         )
         more_btn.pack(side="right")
+
+        self.reminder_var = tk.BooleanVar(value=self.engine.is_reminder_enabled())
+        ttk.Checkbutton(
+            row0, text=t("presence.rem.enable"), variable=self.reminder_var,
+            command=self._on_reminder_toggle,
+        ).pack(side="left")
+
+        self.summary_lbl = ttk.Label(row0, text="", style="Dim.TLabel")
+        self.summary_lbl.pack(side="left", padx=(12, 0))
 
         # 提醒只依赖 VRChat / OSC / 说话检测，不展示无关的 Cookie 与状态切换暂停提示
         self.sensor_strip = SensorStatusStrip(box, keys=("vrc", "osc", "voice"))
@@ -1361,17 +1411,21 @@ class ReminderTab(_EngineRuleTab):
         theme.add_tooltip(trig_tip, t("presence.rem.edge_tip"))
 
         cols = ("enabled", "name", "cooldown", "sound", "summary")
-        self.reminder_tree = ttk.Treeview(body, columns=cols, show="headings", height=5, selectmode="browse")
-        for col, text, w in (
-            ("enabled", t("presence.ui.col.enabled"), theme.px(42)),
-            ("name", t("presence.ui.col.name"), theme.px(140)),
-            ("cooldown", t("presence.rem.col.cooldown"), theme.px(65)),
-            ("sound", t("presence.rem.col.sound"), theme.px(55)),
-            ("summary", t("presence.ui.col.conds"), theme.px(360)),
-        ):
-            self.reminder_tree.heading(col, text=text)
-            self.reminder_tree.column(col, width=w, anchor="w")
-        self.reminder_tree.pack(fill="x")
+        tree_wrap = ttk.Frame(body)
+        tree_wrap.pack(fill="x")
+        tree_wrap.columnconfigure(0, weight=1)
+        self.reminder_tree = ttk.Treeview(tree_wrap, columns=cols, show="headings", height=5, selectmode="browse")
+        theme.fit_tree_columns(self.reminder_tree, (
+            ("enabled", t("presence.ui.col.enabled"), 46, "w", False),
+            ("name", t("presence.ui.col.name"), 130, "w", False),
+            ("cooldown", t("presence.rem.col.cooldown"), 66, "w", False),
+            ("sound", t("presence.rem.col.sound"), 56, "w", False),
+            ("summary", t("presence.ui.col.conds"), 310, "w", True),
+        ))
+        rem_scroll = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.reminder_tree.yview)
+        self.reminder_tree.configure(yscrollcommand=rem_scroll.set)
+        self.reminder_tree.grid(row=0, column=0, sticky="nsew")
+        rem_scroll.grid(row=0, column=1, sticky="ns")
         self.reminder_tree.tag_configure("dim", foreground=FG_DIM)
         self.reminder_tree.bind("<<TreeviewSelect>>", self._on_select_reminder_rule)
 
@@ -1500,11 +1554,14 @@ class ReminderTab(_EngineRuleTab):
             form, text=t("presence.rem.lbl.append_radar"), variable=append_var, command=lambda: flush_now(),
         ).grid(row=1, column=3, sticky="w", padx=(10, 0), pady=3)
 
-        ttk.Label(
+        ph_lbl = ttk.Label(
             form,
             text=t("presence.ui.placeholders"),
             style="Dim.TLabel",
-        ).grid(row=2, column=1, columnspan=3, sticky="w", pady=(0, 4))
+            justify="left",
+        )
+        ph_lbl.grid(row=2, column=1, columnspan=3, sticky="we", pady=(0, 4))
+        theme.bind_wraplength(ph_lbl, form, pad=130)
 
         cond_editor = ConditionListEditor(
             form, self.config, matcher=self.matcher, get_api=self.get_api,

@@ -275,6 +275,7 @@
   "settings.general.open_failed": "Open failed: {err}",
   "settings.general.backed_up": "Backed up to {path}",
   "settings.general.backup_failed": "Backup failed: {err}",
+  "settings.general.version": "Version v{version}",
 
   "plugins.reload": "Reload Plugins",
   "plugins.toggle": "Toggle Enable",

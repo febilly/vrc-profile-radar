@@ -275,6 +275,7 @@
   "settings.general.open_failed": "打开失败: {err}",
   "settings.general.backed_up": "已备份到 {path}",
   "settings.general.backup_failed": "备份失败: {err}",
+  "settings.general.version": "版本 v{version}",
 
   "plugins.reload": "重新加载插件",
   "plugins.toggle": "切换启用/禁用",

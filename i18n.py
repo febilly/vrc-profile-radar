@@ -21,7 +21,8 @@ LANGUAGE_NAMES = dict(SUPPORTED_LANGUAGES)
 LANGUAGE_CODE_BY_NAME = {name: code for code, name in SUPPORTED_LANGUAGES}
 DEFAULT_LANGUAGE = "en"
 
-_LOCALES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "locales")
+_BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+_LOCALES_DIR = os.path.join(_BASE_DIR, "locales")
 _LOCK = threading.RLock()
 _CACHE = {}
 _CURRENT_LANG = DEFAULT_LANGUAGE

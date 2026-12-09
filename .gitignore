@@ -10,11 +10,13 @@ cache.db-wal
 cache.db-shm
 cache/
 
-# ---- Python ----
+# ---- Python / 打包产物 ----
 __pycache__/
 *.py[cod]
 .venv/
 venv/
+build/
+dist/
 
 # ---- 临时/测试产物 ----
 shot_*.png

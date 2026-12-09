@@ -3663,6 +3663,19 @@ def test_multilang_ui_layout():
             check("[%s] 指定玩家条件按钮在长名单下仍完整可见" % lang,
                   len(cond_btns) >= 3 and not squeezed_c, repr(squeezed_c))
 
+            # 5. 通用设置页底部版本号可见且不被挤压
+            import version as version_mod
+            win.select_tab("general")
+            root.update_idletasks()
+            root.update()
+            ver_lbl = win.general_settings_tab.version_label
+            ver_txt = ver_lbl.cget("text")
+            check("[%s] 通用设置底部显示当前版本号且完整可见" % lang,
+                  version_mod.__version__ in ver_txt
+                  and bool(ver_lbl.winfo_ismapped())
+                  and ver_lbl.winfo_width() >= ver_lbl.winfo_reqwidth() - 2,
+                  repr((ver_txt, ver_lbl.winfo_ismapped(), ver_lbl.winfo_width(), ver_lbl.winfo_reqwidth())))
+
         win.top.destroy()
         cache.close()
     finally:
@@ -3677,6 +3690,53 @@ def test_multilang_ui_layout():
             pass
         root.destroy()
         shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def test_version_and_release_tools():
+    print("== 版本号与发布 CI 工具校验 ==")
+    import importlib.util
+    import version as version_mod
+
+    tools_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scripts", "release_tools.py")
+    spec = importlib.util.spec_from_file_location("release_tools", tools_path)
+    rt = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rt)
+
+    ver = rt.read_version()
+    check("version.py 与运行时 __version__ 一致且为合法 SemVer",
+          ver == version_mod.__version__ and rt.parse_version(ver)[3] == 1, repr(ver))
+
+    check("SemVer 排序正确（正式版高于预发布，数字位按数值比较）",
+          rt.parse_version("1.0.0") > rt.parse_version("1.0.0-rc.1")
+          and rt.parse_version("1.10.0") > rt.parse_version("1.2.0")
+          and rt.parse_version("1.0.0-beta.10") > rt.parse_version("1.0.0-beta.2"))
+
+    # 升级检测逻辑：首次发布、正常升级、同版本跳过、降级跳过、强制发布
+    r_init = rt.detect_upgrade("1.0.0", [])
+    check("无历史 tag 时首次发布 1.0.0 触发发布",
+          r_init["should_release"] is True and r_init["tag"] == "v1.0.0", repr(r_init))
+
+    r_up = rt.detect_upgrade("1.0.1", ["v1.0.0"])
+    check("版本升级 1.0.0 -> 1.0.1 触发发布",
+          r_up["should_release"] is True and r_up["tag"] == "v1.0.1", repr(r_up))
+
+    r_same = rt.detect_upgrade("1.0.1", ["v1.0.0", "v1.0.1"])
+    check("同版本 tag 已存在时跳过发布",
+          r_same["should_release"] is False, repr(r_same))
+
+    r_down = rt.detect_upgrade("1.0.0", ["v1.1.0"])
+    check("版本低于最新 tag 时跳过发布",
+          r_down["should_release"] is False, repr(r_down))
+
+    r_force = rt.detect_upgrade("1.0.1", ["v1.0.1"], force=True)
+    check("force=True 时允许强制重新发布",
+          r_force["should_release"] is True, repr(r_force))
+
+    # CHANGELOG.md 发布日志提取与仓库一致性校验
+    notes = rt.extract_release_notes(ver)
+    check("CHANGELOG.md 包含当前版本且发布日志非空",
+          bool(notes and notes.strip()), repr(notes))
+    check("release_tools.py check 校验通过", rt.main(["check"]) == 0)
 
 
 def run():
@@ -3716,6 +3776,7 @@ def run():
         test_detail_mutuals_and_avatar()
     test_i18n()
     test_multilang_ui_layout()
+    test_version_and_release_tools()
     print("\n结果: %d 通过, %d 失败" % (PASS, FAIL))
     return FAIL == 0
 

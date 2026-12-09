@@ -544,7 +544,12 @@ class PluginManager:
         self.cache = cache
         self.api = api
         self.matcher = matcher
-        self.project_dir = project_dir or os.path.dirname(os.path.abspath(__file__))
+        if project_dir:
+            self.project_dir = project_dir
+        elif getattr(sys, "frozen", False):
+            self.project_dir = os.path.dirname(os.path.abspath(sys.executable))
+        else:
+            self.project_dir = os.path.dirname(os.path.abspath(__file__))
         self.dev_plugins_dir = os.path.join(self.project_dir, "plugins_dev")
         self.user_plugins_dir = os.path.join(self.config.data_dir, "plugins")
         self._lock = threading.RLock()

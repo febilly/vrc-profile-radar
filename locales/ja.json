@@ -275,6 +275,7 @@
   "settings.general.open_failed": "開けませんでした: {err}",
   "settings.general.backed_up": "{path} にバックアップしました",
   "settings.general.backup_failed": "バックアップ失敗: {err}",
+  "settings.general.version": "バージョン v{version}",
 
   "plugins.reload": "プラグイン再読込",
   "plugins.toggle": "有効/無効を切替",

@@ -275,6 +275,7 @@
   "settings.general.open_failed": "열기 실패: {err}",
   "settings.general.backed_up": "{path}에 백업되었습니다",
   "settings.general.backup_failed": "백업 실패: {err}",
+  "settings.general.version": "버전 v{version}",
 
   "plugins.reload": "플러그인 새로고침",
   "plugins.toggle": "사용/중지 전환",

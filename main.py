@@ -15,6 +15,7 @@ import time
 import config as config_mod
 import i18n
 from i18n import t
+from version import __version__
 from cache_store import CacheStore
 from matcher import Matcher
 from presence_engine import PresenceEngine
@@ -175,6 +176,7 @@ def run_gui(cfg, cache, matcher, demo, presence_engine=None, osc=None):
 def main():
     i18n.set_language(i18n.detect_system_language())
     parser = argparse.ArgumentParser(description=t("cli.desc"))
+    parser.add_argument("--version", action="version", version="VRC Social Assistant %s" % __version__)
     parser.add_argument("--demo", action="store_true", help=t("cli.help.demo"))
     parser.add_argument("--console", action="store_true", help=t("cli.help.console"))
     parser.add_argument("--check", action="store_true", help=t("cli.help.check"))

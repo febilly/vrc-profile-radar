@@ -17,6 +17,7 @@ from tkinter import ttk, filedialog, messagebox
 import theme
 import i18n
 from i18n import t
+from version import __version__
 from theme import BG, BG_INPUT, BORDER, FG, FG_DIM, OK, ERR, WARN
 from languages import (
     fetch_spoken_languages,
@@ -2311,6 +2312,7 @@ class _BaseSettingsTab(ttk.Frame):
         canvas.configure(yscrollcommand=scroll.set)
         canvas.itemconfigure("page", width=620)
         canvas.bind("<Configure>", lambda e: canvas.itemconfigure("page", width=e.width - 4))
+        canvas.bind("<Map>", lambda e: canvas.itemconfigure("page", width=max(1, canvas.winfo_width() - 4)))
         canvas.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
         self.page = page
@@ -2664,10 +2666,17 @@ class GeneralSettingsTab(_BaseSettingsTab):
 
     def _footer(self, page, r):
         box = ttk.Frame(page)
-        box.grid(row=r, column=0, sticky="we")
+        box.grid(row=r, column=0, sticky="we", pady=(2, 0))
+        self.version_label = ttk.Label(
+            box,
+            text=t("settings.general.version", version=__version__),
+            style="Dim.TLabel",
+            justify="right",
+        )
+        self.version_label.pack(side="right", anchor="e", padx=(12, 4))
         self.status_label = ttk.Label(box, text=t("settings.radar.footer_hint"), style="Dim.TLabel", justify="left")
-        self.status_label.pack(fill="x", padx=(4, 0))
-        theme.bind_wraplength(self.status_label, box, pad=12)
+        self.status_label.pack(side="left", fill="x", expand=True, padx=(4, 0))
+        theme.bind_wraplength(self.status_label, box, pad=160)
 
     def _open_data_dir(self):
         path = getattr(self.config, "data_dir", "")

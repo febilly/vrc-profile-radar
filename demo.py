@@ -2,6 +2,8 @@
 import threading
 import time
 
+import i18n
+from i18n import t
 from llm_matcher import LLMMatcher
 
 LOCAL_UID = "usr_11111111-1111-1111-1111-111111111111"
@@ -102,7 +104,7 @@ class FakeAPI:
         all_profiles = list(CANNED_PROFILES) + list(extra_profiles or [])
         self.by_id = {p["id"]: p for p in all_profiles}
         self.status = "join me"
-        self.status_description = "演示初始状态"
+        self.status_description = t("demo.init_status")
 
     def get_config(self):
         from languages import DEFAULT_SPOKEN_LANGUAGES
@@ -155,7 +157,8 @@ class FakeAPI:
         profile = self.by_id.get(user_id)
         if profile is None:
             from vrchat_api import VRChatAPIError
-            raise VRChatAPIError("用户不存在(404)", status=404)
+            err_spec = i18n.spec("api.err.not_found")
+            raise VRChatAPIError(i18n.render_spec(err_spec), status=404, i18n_spec=err_spec)
         return dict(profile)
 
 
@@ -174,7 +177,7 @@ class FakeLLM(LLMMatcher):
             hit = any(w in bio for w in ("做模型", "开发者", "摄影", "视频"))
             results[user["user_id"]] = {
                 "match": hit,
-                "reason": "演示：资料显示是创作者" if hit else "演示：看起来是普通玩家",
+                "reason": t("demo.llm_creator") if hit else t("demo.llm_normal"),
             }
         return results
 
@@ -197,7 +200,7 @@ def setup(matcher, config, console=False, include_plugin_demo=False):
             "kind": "world", "location": "wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd:67646~region(jp)",
             "world_id": "wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd", "time": "demo",
         })
-        matcher.handle_log_event({"kind": "world_name", "name": "The Great Pug (演示)", "time": "demo"})
+        matcher.handle_log_event({"kind": "world_name", "name": t("demo.world_name"), "time": "demo"})
         matcher.handle_log_event({"kind": "local", "name": "DemoLocalUser", "user_id": LOCAL_UID, "time": "demo"})
         for profile in profiles_to_play:
             if profile["id"] == LOCAL_UID:
@@ -220,7 +223,7 @@ def setup(matcher, config, console=False, include_plugin_demo=False):
 
     threading.Thread(target=script, daemon=True, name="DemoScript").start()
     if console:
-        print("演示模式：脚本将模拟 进房 → %d人加入 → 1人再次加入 → 1人离开" % len(profiles_to_play))
+        print(t("demo.console_radar", count=len(profiles_to_play)))
 
 
 def setup_presence(engine, osc, config=None, matcher=None, console=False, run_script=True):
@@ -273,5 +276,5 @@ def setup_presence(engine, osc, config=None, matcher=None, console=False, run_sc
 
     threading.Thread(target=presence_script, daemon=True, name="DemoPresenceScript").start()
     if console:
-        print("演示模式（状态切换）：将模拟 初始闲着 → 说话切换为 ask me → 11分钟沉默回退 join me 并触发提醒")
+        print(t("demo.console_presence"))
     return fake_api

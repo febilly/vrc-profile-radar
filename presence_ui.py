@@ -718,6 +718,10 @@ class PresenceTab(_EngineRuleTab):
 
         self._build_live_panel()
         self._build_sub_tabs()
+        try:
+            self.refresh_live()
+        except Exception:
+            pass
         self._start_polling()
 
     # =====================================================================
@@ -1156,7 +1160,7 @@ class PresenceTab(_EngineRuleTab):
             fs = item.get("from_status") or "-"
             ts = item.get("to_status") or "-"
             td = item.get("to_desc") or ""
-            change = "%s → %s" % (fs, ts) + (("「%s」" % short_text(td, 16)) if td else "")
+            change = "%s → %s" % (fs, ts) + (t("presence.ui.history_desc_fmt", desc=short_text(td, 16)) if td else "")
             self.history_tree.insert("", "end", values=(
                 t_str,
                 item.get("rule") or "-",
@@ -1321,6 +1325,10 @@ class ReminderTab(_EngineRuleTab):
 
         self._build_header_panel()
         self._build_reminder_body()
+        try:
+            self.refresh_live()
+        except Exception:
+            pass
         self._start_polling()
 
     # =====================================================================

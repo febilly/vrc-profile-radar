@@ -150,6 +150,9 @@ class Matcher:
         self._visit_recorded = set()
         self._cookie_error = False
         self._llm_warned = False
+        self._last_status_spec = None
+        self._last_status_text = ""
+        self._last_status_level = "info"
 
         # 排除/共同好友相关状态
         self._friends = {}          # Cookie 账号好友：uid -> 名字
@@ -178,13 +181,43 @@ class Matcher:
             except Exception:
                 pass
 
-    def _status(self, text, level="info"):
+    def _status(self, text, level="info", text_spec=None):
         with self._lock:
+            if text_spec is not None:
+                text = i18n.render_spec(text_spec)
+            if text is not None or text_spec is not None:
+                self._last_status_spec = text_spec
+                self._last_status_text = text or ""
+                self._last_status_level = level
             self.emit({
-                "type": "status", "text": text, "level": level,
+                "type": "status", "text": text, "text_spec": text_spec, "level": level,
                 "players": len(self._players),
                 "instance": self.world_name or self.location,
             })
+
+    def _status_i18n(self, key, level="info", **kwargs):
+        self._status(None, level=level, text_spec=i18n.spec(key, **kwargs))
+
+    def refresh_language(self):
+        """切换界面语言后，按新语言重新渲染当前状态文案与命中理由（不改写用户或内置规则名称）。"""
+        with self._lock:
+            enabled_rules_map = {r.id: r for r in self._enabled_rules()}
+            for entry in self._matches.values():
+                for hit in entry.get("rules", []):
+                    if i18n.is_spec(hit.get("reason_spec")):
+                        hit["reason"] = i18n.render_spec(hit["reason_spec"])
+                    elif isinstance(hit.get("reason_i18n"), dict):
+                        hit["reason"] = i18n.resolve_i18n_map(hit["reason_i18n"], fallback=hit.get("reason") or "")
+                    elif hit.get("type") in (KEYWORD, REGEX, LANGUAGE) and hit.get("raw_hits"):
+                        hit["reason"] = i18n.list_sep().join(hit["raw_hits"])
+                    rid = hit.get("id")
+                    if rid in enabled_rules_map:
+                        _refresh_hit_display(hit, enabled_rules_map[rid])
+            last_spec = self._last_status_spec
+            last_level = self._last_status_level
+        if last_spec is not None:
+            self._status(None, level=last_level, text_spec=last_spec)
+        self._emit_matches()
 
     def get_encounter(self, uid):
         """查询某位玩家的相遇次数统计：{"total", "public", "private", "last_seen_at"}。"""
@@ -222,7 +255,7 @@ class Matcher:
         self._scan_thread.start()
         self._avatar_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="Avatar")
         self._scan_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="ScanWorker")
-        self._status(t("matcher.monitoring"))
+        self._status_i18n("matcher.monitoring")
 
     def stop(self):
         self._stop.set()
@@ -245,7 +278,7 @@ class Matcher:
                 if self._matches:
                     self._matches.clear()
                     self._emit_matches()
-            self._status(t("matcher.radar_off"))
+            self._status_i18n("matcher.radar_off")
         elif not was_radar and new_radar:
             self.rescan(immediate=True)
         self._ensure_friends()
@@ -285,7 +318,7 @@ class Matcher:
                 self._profiles.clear()
                 # 不清 world_name：新版日志里 Entering Room（世界名）排在 Joining 之前，
                 # 清掉会丢失刚拿到的世界名；旧世界名已在 left_room 时清掉。
-            self._status(t("matcher.entering_instance"))
+            self._status_i18n("matcher.entering_instance")
             self._emit_matches()
             self._schedule_scan()
         elif kind == "left_room":
@@ -301,7 +334,7 @@ class Matcher:
                 self._players.clear()
                 self._matches.clear()
                 self._profiles.clear()
-            self._status(t("matcher.switching_instance"))
+            self._status_i18n("matcher.switching_instance")
             self._emit_matches()
         elif kind == "world_name":
             with self._lock:
@@ -397,7 +430,7 @@ class Matcher:
             try:
                 self.run_scan()
             except Exception as exc:
-                self._status("扫描出错: %s" % exc, level="error")
+                self._status_i18n("matcher.scan_error", level="error", err=getattr(exc, "i18n_spec", None) or str(exc))
 
     def run_scan(self):
         if not self.radar_enabled:
@@ -419,11 +452,11 @@ class Matcher:
         has_api = self.api is not None and self.api.configured
         if not has_api and not self._profiles:
             self._cookie_error = True
-            self._status(t("matcher.no_cookie"), level="warn")
+            self._status_i18n("matcher.no_cookie", level="warn")
             return
 
         self._cookie_error = False
-        self._status(t("matcher.fetching_n", count=len(snapshot)))
+        self._status_i18n("matcher.fetching_n", count=len(snapshot))
         self._scanning = True
         try:
             self._ensure_friends()
@@ -582,7 +615,7 @@ class Matcher:
                             failed += 1
                         total_done = fetched + failed
                     if total_done % 5 == 0 or total_done == total_tasks:
-                        self._status(t("matcher.fetching_progress", done=total_done, total=total_tasks))
+                        self._status_i18n("matcher.fetching_progress", done=total_done, total=total_tasks)
                     # 每完成一项即实时推送更新到界面
                     self._emit_matches()
                     self._request_avatars()
@@ -718,10 +751,13 @@ class Matcher:
             with self._lock:
                 count = len(self._matches)
             level = "warn" if failed else "info"
-            excluded_note = t("matcher.excluded_part", count=skipped) if skipped else ""
-            self._status(
-                t("matcher.scan_done", total=len(snapshot), excluded=excluded_note, matched=count),
+            excluded_spec = i18n.spec("matcher.excluded_part", count=skipped) if skipped else ""
+            self._status_i18n(
+                "matcher.scan_done",
                 level=level,
+                total=len(snapshot),
+                excluded=excluded_spec,
+                matched=count,
             )
             self._emit_matches()
             self._request_avatars()
@@ -758,9 +794,9 @@ class Matcher:
             full = self.api.get_profile(uid)
         except VRChatAPIError as exc:
             if exc.status == 401:
-                self._status(t("matcher.cookie_expired"), level="error")
+                self._status_i18n("matcher.cookie_expired", level="error")
                 raise
-            self._status(t("matcher.fetch_failed", uid=uid, err=exc), level="warn")
+            self._status_i18n("matcher.fetch_failed", level="warn", uid=uid, err=getattr(exc, "i18n_spec", None) or str(exc))
             if cached:
                 cached_copy = dict(cached)
                 cached_copy["_fetched_at"] = fetched_at
@@ -782,9 +818,11 @@ class Matcher:
             hits = rules_mod.match_local(rule, profile)
             if hits:
                 shown = rules_mod.display_hits(rule, profile)
+                raw_hits = list(hits[:5])
                 hit_rules.append({
                     "id": rule.id, "name": rule.name, "type": rule.type,
-                    "reason": i18n.list_sep().join(hits[:5]), "color": rule.color,
+                    "reason": i18n.list_sep().join(raw_hits), "color": rule.color,
+                    "raw_hits": raw_hits,
                     "hits": shown,
                     "label": rules_mod.chip_label(rule, hits=shown),
                     "action": {"type": "detail"},
@@ -842,20 +880,20 @@ class Matcher:
             return
 
         for rule in llm_rules:
-            self._status(t("matcher.llm_running", name=rule.name))
+            self._status_i18n("matcher.llm_running", name=rule.name)
             try:
                 results = self.llm.match_rule(
                     rule, users,
-                    progress=lambda done, total: self._status(
-                        t("matcher.llm_progress", name=rule.name, done=done, total=total)),
+                    progress=lambda done, total, _r=rule: self._status_i18n(
+                        "matcher.llm_progress", name=_r.name, done=done, total=total),
                 )
             except LLMNotConfigured:
                 if not self._llm_warned:
                     self._llm_warned = True
-                    self._status(t("matcher.llm_no_key"), level="warn")
+                    self._status_i18n("matcher.llm_no_key", level="warn")
                 return
             except Exception as exc:
-                self._status(t("matcher.llm_failed", name=rule.name, err=exc), level="warn")
+                self._status_i18n("matcher.llm_failed", level="warn", name=rule.name, err=getattr(exc, "i18n_spec", None) or str(exc))
                 continue
 
             for uid, res in results.items():
@@ -985,13 +1023,13 @@ class Matcher:
                     for u in friends if isinstance(u, dict) and u.get("id")
                 }
                 self._friends_at = time.time()
-            self._status(t("matcher.friends_loaded", count=len(self._friends)))
+            self._status_i18n("matcher.friends_loaded", count=len(self._friends))
             self._schedule_scan()  # 好友数据到位后重扫一次，让排除立即生效
         except VRChatAPIError as exc:
             if exc.status == 401:
-                self._status(t("matcher.friends_cookie_expired"), level="error")
+                self._status_i18n("matcher.friends_cookie_expired", level="error")
             else:
-                self._status(t("matcher.friends_failed", err=exc), level="warn")
+                self._status_i18n("matcher.friends_failed", level="warn", err=getattr(exc, "i18n_spec", None) or str(exc))
         finally:
             self._friends_loading = False
 
@@ -1031,7 +1069,8 @@ class Matcher:
                 matched_count = sum(1 for f in friends if (f.get("id") or f.get("userId")) in target_uids)
                 hit = compare_count(rule.operator, matched_count, rule.count)
                 actual_count = matched_count
-                reason = t("matcher.mutual_target_reason", count=matched_count)
+                reason_spec = i18n.spec("matcher.mutual_target_reason", count=matched_count)
+                reason = i18n.render_spec(reason_spec)
             else:
                 if cached_only:
                     count, fetched_at = self.cache.get_mutual_count(me, uid)
@@ -1043,13 +1082,14 @@ class Matcher:
                     continue
                 hit = compare_count(rule.operator, count, rule.count)
                 actual_count = count
-                reason = t("matcher.mutual_reason", count=count)
+                reason_spec = i18n.spec("matcher.mutual_reason", count=count)
+                reason = i18n.render_spec(reason_spec)
 
             if hit:
                 display_name = format_rule_display_name(rule.name, actual_count)
                 rule_results[rule.id] = {
                     "id": rule.id, "name": display_name, "raw_name": rule.name, "type": MUTUAL,
-                    "reason": reason, "color": rule.color,
+                    "reason": reason, "reason_spec": reason_spec, "color": rule.color,
                     "action": {"type": "detail"},
                 }
             else:
@@ -1088,7 +1128,7 @@ class Matcher:
             return
 
         for rule in rules:
-            self._status(t("matcher.mutual_running", name=rule.name))
+            self._status_i18n("matcher.mutual_running", name=rule.name)
 
         now = time.time()
         need_count = any(not getattr(r, "limit_users", False) for r in rules)
@@ -1134,9 +1174,9 @@ class Matcher:
             me = self.api.get_me()
         except VRChatAPIError as exc:
             if exc.status == 401:
-                self._status(t("matcher.cookie_expired"), level="error")
+                self._status_i18n("matcher.cookie_expired", level="error")
                 raise
-            self._status(t("matcher.me_failed", err=exc), level="warn")
+            self._status_i18n("matcher.me_failed", level="warn", err=getattr(exc, "i18n_spec", None) or str(exc))
             return ""
         self._me_uid = me.get("id", "")
         return self._me_uid
@@ -1151,7 +1191,7 @@ class Matcher:
         except VRChatAPIError as exc:
             if exc.status == 401:
                 raise
-            self._status(t("matcher.mutual_count_failed", err=exc), level="warn")
+            self._status_i18n("matcher.mutual_count_failed", level="warn", err=getattr(exc, "i18n_spec", None) or str(exc))
             return cached
         count = parse_mutual_count(data)
         if count is None:
@@ -1169,7 +1209,7 @@ class Matcher:
         except VRChatAPIError as exc:
             if exc.status == 401:
                 raise
-            self._status(t("matcher.mutual_list_failed", err=exc), level="warn")
+            self._status_i18n("matcher.mutual_list_failed", level="warn", err=getattr(exc, "i18n_spec", None) or str(exc))
             return cached
         if not isinstance(data, list):
             return cached
@@ -1219,10 +1259,16 @@ class Matcher:
                 entry["bio"] = re.sub(r"\s+", " ", profile.get("bio") or "").strip()
                 match = self._matches.get(uid)
                 if match:
-                    entry["rules"] = [
-                        {"name": r.get("name", ""), "reason": r.get("reason", "")}
-                        for r in match.get("rules", [])
-                    ]
+                    roster_rules = []
+                    for r in match.get("rules", []):
+                        if i18n.is_spec(r.get("reason_spec")):
+                            reason_txt = i18n.render_spec(r["reason_spec"])
+                        elif isinstance(r.get("reason_i18n"), dict):
+                            reason_txt = i18n.resolve_i18n_map(r["reason_i18n"], fallback=r.get("reason") or "")
+                        else:
+                            reason_txt = r.get("reason", "")
+                        roster_rules.append({"name": r.get("name", ""), "reason": reason_txt})
+                    entry["rules"] = roster_rules
                 roster.append(entry)
         enc_map = (
             self.cache.get_encounters([e["user_id"] for e in roster if e["user_id"]])

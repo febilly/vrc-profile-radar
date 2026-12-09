@@ -404,6 +404,7 @@ class MainWindow:
         self._content_area = None
         self._db_lock_banner = None
         self._db_lock_banner_lbl = None
+        self._db_lock_banner_override_spec = None
         self._db_lock_dialog = None
         self._db_lock_queue = queue.Queue()
         self._db_lock_poll_after = None
@@ -614,6 +615,17 @@ class MainWindow:
         tab_key, radar_sub, pres_sub = self._current_tab_state()
         i18n.set_language(code)
 
+        if self.matcher is not None and hasattr(self.matcher, "refresh_language"):
+            try:
+                self.matcher.refresh_language()
+            except Exception:
+                pass
+        if self.presence_engine is not None and hasattr(self.presence_engine, "refresh_language"):
+            try:
+                self.presence_engine.refresh_language()
+            except Exception:
+                pass
+
         if self.lang_bar is not None:
             try:
                 self.lang_bar.destroy()
@@ -645,6 +657,11 @@ class MainWindow:
             selected_radar_sub=radar_sub,
             selected_presence_sub=pres_sub,
         )
+        if hasattr(self, "status_tab"):
+            try:
+                self.status_tab._refresh()
+            except Exception:
+                pass
         self._sync_db_lock_banner()
         self._update_title()
         if self.overlay is not None and hasattr(self.overlay, "apply_language"):
@@ -811,17 +828,24 @@ class MainWindow:
         self._db_lock_banner = banner
         self._db_lock_banner_lbl = lbl
 
-    def _sync_db_lock_banner(self, override_text=None):
+    def _sync_db_lock_banner(self, override_text=None, override_spec=None):
+        if i18n.is_spec(override_spec):
+            self._db_lock_banner_override_spec = override_spec
+        elif override_text is None and self._db_lock_banner_override_spec is not None:
+            override_text = i18n.render_spec(self._db_lock_banner_override_spec)
         if self._db_lock_banner is None or self._db_lock_banner_lbl is None:
             return
         cache = self._get_cache()
         if cache is None or not hasattr(cache, "get_lock_status"):
+            self._db_lock_banner_override_spec = None
             self._db_lock_banner.pack_forget()
             return
         st = cache.get_lock_status()
         if st.get("temporary_mode") or st.get("locked"):
             text = override_text or (
-                t("db_lock.banner_temp") if st.get("temporary_mode") else t("db_lock.banner_locked")
+                i18n.render_spec(self._db_lock_banner_override_spec)
+                if self._db_lock_banner_override_spec is not None
+                else (t("db_lock.banner_temp") if st.get("temporary_mode") else t("db_lock.banner_locked"))
             )
             self._db_lock_banner_lbl.config(text=text)
             if not self._db_lock_banner.winfo_ismapped():
@@ -832,6 +856,7 @@ class MainWindow:
                 else:
                     self._db_lock_banner.pack(side="top", fill="x", padx=8, pady=(8, 0))
         else:
+            self._db_lock_banner_override_spec = None
             self._db_lock_banner.pack_forget()
 
     def _setup_db_lock_watch(self):
@@ -880,10 +905,13 @@ class MainWindow:
         except tk.TclError:
             pass
 
-    def _emit_db_status(self, text, level="info"):
+    def _emit_db_status(self, text_or_spec, level="info"):
         if self.matcher is not None and hasattr(self.matcher, "_status"):
             try:
-                self.matcher._status(text, level=level)
+                if i18n.is_spec(text_or_spec):
+                    self.matcher._status(None, level=level, text_spec=text_or_spec)
+                else:
+                    self.matcher._status(text_or_spec, level=level)
             except Exception:
                 pass
 
@@ -893,8 +921,9 @@ class MainWindow:
         locked = bool(event.get("locked"))
         temp_mode = bool(event.get("temporary_mode"))
         if locked and not temp_mode:
+            self._db_lock_banner_override_spec = None
             self._sync_db_lock_banner()
-            self._emit_db_status(t("db_lock.overlay_locked"), level="warn")
+            self._emit_db_status(i18n.spec("db_lock.overlay_locked"), level="warn")
             self._show_db_lock_dialog(event.get("path") or "")
         elif temp_mode:
             self._sync_db_lock_banner()
@@ -937,14 +966,15 @@ class MainWindow:
     def _on_banner_retry(self):
         ok, _err = self._retry_db_connection()
         if not ok:
-            self._sync_db_lock_banner(override_text=t("db_lock.banner_still_locked"))
+            self._sync_db_lock_banner(override_spec=i18n.spec("db_lock.banner_still_locked"))
 
     def _enter_db_temp_mode(self):
         cache = self._get_cache()
         if cache is not None and hasattr(cache, "set_temporary_mode"):
             cache.set_temporary_mode(True)
+        self._db_lock_banner_override_spec = None
         self._sync_db_lock_banner()
-        self._emit_db_status(t("db_lock.overlay_temp"), level="warn")
+        self._emit_db_status(i18n.spec("db_lock.overlay_temp"), level="warn")
 
     def _open_db_location(self):
         cache = self._get_cache()
@@ -963,9 +993,10 @@ class MainWindow:
                 pass
         if self._db_lock_banner is not None and self._db_lock_banner.winfo_ismapped():
             had_alert = True
+        self._db_lock_banner_override_spec = None
         self._sync_db_lock_banner()
         if had_alert or rescan:
-            self._emit_db_status(t("db_lock.overlay_recovered"), level="info")
+            self._emit_db_status(i18n.spec("db_lock.overlay_recovered"), level="info")
         if rescan and self.matcher is not None and hasattr(self.matcher, "rescan"):
             try:
                 self.matcher.rescan(immediate=True)
@@ -1790,7 +1821,7 @@ class RuleEditor(ttk.Frame):
                             )
                         elif not quiet:
                             sync_status.config(
-                                text=t("rule_editor.lang.sync_failed", err=err_msg or "network error", count=len(opts)),
+                                text=t("rule_editor.lang.sync_failed", err=err_msg or t("api.err.network_generic"), count=len(opts)),
                                 foreground=WARN,
                             )
 
@@ -2057,16 +2088,6 @@ class RuleEditor(ttk.Frame):
 class StatusTab(ttk.Frame):
     """状态页：表格显示当前实例内的所有人（含零命中的），及其检测状态与命中规则。"""
 
-    STATUS_COLOR = {
-        "已检测": FG,
-        "检测中": theme.ACCENT,
-        "等待检测": FG_DIM,
-        "获取失败": ERR,
-        "无法查询": FG_DIM,
-        "本机": FG_DIM,
-        "已排除": FG_DIM,
-    }
-
     def __init__(self, parent, matcher):
         super().__init__(parent, padding=6)
         self.matcher = matcher
@@ -2101,6 +2122,10 @@ class StatusTab(ttk.Frame):
         scrollbar.grid(row=0, column=1, sticky="ns")
 
         self.bind("<Destroy>", self._on_destroy, add="+")
+        try:
+            self._refresh()
+        except Exception:
+            pass
         self._poll_after = self.after(1000, self._poll)
 
     def _on_destroy(self, event=None):

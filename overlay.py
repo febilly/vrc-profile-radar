@@ -14,6 +14,7 @@ import time
 import tkinter as tk
 import webbrowser
 
+import i18n
 import theme
 from i18n import t
 from languages import extract_profile_languages, language_display_name
@@ -37,6 +38,31 @@ STATUS_COLOR = {"info": OK, "warn": WARN, "error": ERR}
 
 def short_text(text, limit):
     return text if len(text) <= limit else text[:limit] + "…"
+
+
+def short_text_width(text, max_units):
+    """按显示宽度截断（ASCII 算 1，宽字符算 2），避免英文短语被窄字数上限腰斩。"""
+    text = str(text or "")
+    units = 0
+    out = []
+    for ch in text:
+        w = 2 if ord(ch) > 127 else 1
+        if units + w > max_units:
+            return "".join(out) + "…"
+        units += w
+        out.append(ch)
+    return text
+
+
+def _resolve_rule_reason(rule):
+    """按当前界面语言解析命中条目的理由文案（优先动态渲染 reason_spec / reason_i18n）。"""
+    if not isinstance(rule, dict):
+        return ""
+    if i18n.is_spec(rule.get("reason_spec")):
+        return i18n.render_spec(rule["reason_spec"])
+    if isinstance(rule.get("reason_i18n"), dict):
+        return i18n.resolve_i18n_map(rule["reason_i18n"], fallback=rule.get("reason") or "")
+    return rule.get("reason") or ""
 
 
 CHIP_NAME_LIMIT = 10    # 标签显示规则名称时的最大字数
@@ -107,8 +133,13 @@ class Overlay:
         self.matches = []
         self.photos = {}          # uid -> PhotoImage
         self.row_avatar_labels = {}
-        self.status_text = ""
-        self.status_level = "info"
+        self.status_spec = getattr(matcher, "_last_status_spec", None)
+        self.status_text = (
+            i18n.render_spec(self.status_spec)
+            if self.status_spec is not None
+            else (getattr(matcher, "_last_status_text", "") or "")
+        )
+        self.status_level = getattr(matcher, "_last_status_level", "info") or "info"
         self.collapsed = False
         self._drag = None
         self.avatar_px = theme.px(AVATAR_BASE)
@@ -426,7 +457,7 @@ class Overlay:
                 chip.bind("<Button-1>", lambda e, r=rule, m=match: self._on_chip_click(e, r, m))
                 chip.bind("<Enter>", lambda e, c=chip: c.config(bg="#3d4046"), add="+")
                 chip.bind("<Leave>", lambda e, c=chip: c.config(bg=theme.CHIP_BG), add="+")
-                chip_reason = rule.get("reason")
+                chip_reason = _resolve_rule_reason(rule)
                 if chip_reason:
                     self._tooltip(chip, "%s: %s" % (rule.get("name", ""), chip_reason))
         if more > 0:
@@ -443,8 +474,10 @@ class Overlay:
                 pub=int(enc.get("public", 0)),
                 priv=int(enc.get("private", 0)),
             ))
-        reasons = "；".join("%s: %s" % (r.get("name", ""), r.get("reason", ""))
-                            for r in rules if r.get("reason"))
+        reasons = t("common.semi_sep").join(
+            "%s: %s" % (r.get("name", ""), _resolve_rule_reason(r))
+            for r in rules if _resolve_rule_reason(r)
+        )
         if reasons:
             tip_parts.append(reasons)
         tooltip_text = "\n".join(tip_parts)
@@ -726,9 +759,18 @@ class Overlay:
         etype = event.get("type")
         if etype == "status":
             changed = False
-            if event.get("text") and event["text"] != self.status_text:
-                self.status_text = event["text"]
-                changed = True
+            text_spec = event.get("text_spec")
+            if i18n.is_spec(text_spec):
+                rendered = i18n.render_spec(text_spec)
+                if text_spec != self.status_spec or rendered != self.status_text:
+                    self.status_spec = text_spec
+                    self.status_text = rendered
+                    changed = True
+            elif event.get("text"):
+                if event["text"] != self.status_text or self.status_spec is not None:
+                    self.status_spec = None
+                    self.status_text = event["text"]
+                    changed = True
             level = event.get("level", "info")
             if level != self.status_level:
                 self.status_level = level
@@ -843,7 +885,12 @@ class Overlay:
                 fg_col = WARN
             elif auto_on and st.get("cookie_valid") is False:
                 err = st.get("api_error") or ""
-                is_missing = (not self.config.auth_cookie) or (err == t("presence.engine.err_no_cookie")) or (not err)
+                is_missing = (
+                    (not self.config.auth_cookie)
+                    or (st.get("api_error_code") == "no_cookie")
+                    or (err == t("presence.engine.err_no_cookie"))
+                    or (not err)
+                )
                 text += t("overlay.bar.no_cookie") if is_missing else t("overlay.bar.cookie_invalid")
                 fg_col = ERR
             else:
@@ -896,8 +943,13 @@ class Overlay:
         players = getattr(self, "_players", 0)
         if players:
             parts.append(t("overlay.room_players", count=players))
-        if self.status_text:
-            parts.append(short_text(self.status_text, 14))
+        status_text = (
+            i18n.render_spec(self.status_spec)
+            if i18n.is_spec(self.status_spec)
+            else self.status_text
+        )
+        if status_text:
+            parts.append(short_text_width(status_text, 28))
         self.sub_label.config(text=" · ".join(parts))
 
     def _draw_dot(self, color):
@@ -937,6 +989,8 @@ class Overlay:
         """切换界面语言后立即刷新悬浮窗标题、顶栏、空列表提示与底部状态栏。"""
         if self._destroyed:
             return
+        if i18n.is_spec(self.status_spec):
+            self.status_text = i18n.render_spec(self.status_spec)
         self._update_window_title()
         self._refresh_header()
         self._rebuild_rows(force=True)
@@ -1062,8 +1116,9 @@ class Overlay:
             tk.Label(line, text=rule.get("name", ""), bg=theme.CHIP_BG,
                      fg=rule.get("color") or theme.chip_color(rule.get("name", "")),
                      font=SMALL_FONT, padx=6, pady=1).pack(side="left")
-            if rule.get("reason"):
-                tk.Label(line, text="  " + rule["reason"], bg=BG, fg=FG_DIM,
+            rule_reason = _resolve_rule_reason(rule)
+            if rule_reason:
+                tk.Label(line, text="  " + rule_reason, bg=BG, fg=FG_DIM,
                          font=SMALL_FONT).pack(side="left")
 
         # 共同好友

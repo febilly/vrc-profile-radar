@@ -340,7 +340,7 @@ def chip_label(rule, hits=None, reason=""):
         return name
     if mode == DISPLAY_HITS:
         return detail
-    return "%s：%s" % (name, detail)
+    return "%s%s%s" % (name, t("common.kv_sep"), detail)
 
 
 def match_local(rule, profile):

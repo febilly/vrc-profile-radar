@@ -71,8 +71,7 @@ def migrate_legacy_data_dir(new_dir=None, old_dir=None):
         except Exception:
             pass
         raise DataMigrationError(
-            "迁移旧数据目录失败（%s -> %s）：%s\n旧数据仍保留在原目录，请检查磁盘空间或文件占用后重试。"
-            % (old_dir, new_dir, exc)
+            t("config.err.migration_failed", old=old_dir, new=new_dir, err=exc)
         ) from exc
 
 
@@ -572,7 +571,7 @@ class Config:
             items = self.data["rule_profiles"]["items"]
             idx = next((i for i, p in enumerate(items) if p["id"] == profile_id), None)
             if idx is None:
-                raise KeyError("未找到配置文件: %s" % profile_id)
+                raise KeyError(t("profiles.err.not_found", pid=profile_id))
             src = items[idx]
             name = str(new_name or "").strip()
             if not name:
@@ -591,12 +590,12 @@ class Config:
     def rename_rule_profile(self, profile_id, new_name):
         clean_name = str(new_name or "").strip()
         if not clean_name:
-            raise ValueError("配置名称不能为空")
+            raise ValueError(t("profiles.err.empty_name"))
         with self._lock:
             self._ensure_rule_profiles()
             target = next((p for p in self.data["rule_profiles"]["items"] if p["id"] == profile_id), None)
             if target is None:
-                raise KeyError("未找到配置文件: %s" % profile_id)
+                raise KeyError(t("profiles.err.not_found", pid=profile_id))
             target["name"] = clean_name
             self.save()
             return _deepcopy_json(target)
@@ -611,10 +610,10 @@ class Config:
             rp = self.data["rule_profiles"]
             items = rp["items"]
             if len(items) <= 1:
-                raise ValueError("至少需要保留一套配置文件，无法删除")
+                raise ValueError(t("profiles.hint.keep_one"))
             idx = next((i for i, p in enumerate(items) if p["id"] == profile_id), None)
             if idx is None:
-                raise KeyError("未找到配置文件: %s" % profile_id)
+                raise KeyError(t("profiles.err.not_found", pid=profile_id))
             removed = items.pop(idx)
             switched = False
             if rp["active_id"] == profile_id:
@@ -634,7 +633,7 @@ class Config:
             rp = self.data["rule_profiles"]
             target = next((p for p in rp["items"] if p["id"] == profile_id), None)
             if target is None:
-                raise KeyError("未找到配置文件: %s" % profile_id)
+                raise KeyError(t("profiles.err.not_found", pid=profile_id))
             if rp["active_id"] != profile_id:
                 self._sync_active_profile_from_live()
                 rp["active_id"] = profile_id
@@ -660,7 +659,7 @@ class Config:
         """导出单套配置文件（包含雷达规则、状态切换规则与提醒规则）。"""
         profile = self.get_rule_profile(profile_id)
         if profile is None:
-            raise KeyError("未找到配置文件: %s" % profile_id)
+            raise KeyError(t("profiles.err.not_found", pid=profile_id))
         return {
             "app": "vrc-social-assistant",
             "kind": "rule_profile",
@@ -674,12 +673,12 @@ class Config:
     def import_rule_profile(self, data, name_override=None, activate=False):
         """从 JSON 载荷导入为一套新的配置文件，返回 (新配置, 跳过的无效规则数)。"""
         if not isinstance(data, dict):
-            raise ValueError("配置文件格式无效：需要 JSON 对象")
+            raise ValueError(t("profiles.err.invalid_json"))
         kind = data.get("kind")
         if kind and kind != "rule_profile":
-            raise ValueError("文件类型不是规则配置文件（kind=%s）" % kind)
+            raise ValueError(t("profiles.err.invalid_kind", kind=kind))
         if not any(k in data for k in ("rules", "status_rules", "reminder_rules")):
-            raise ValueError("文件中未包含任何雷达/状态切换/提醒规则")
+            raise ValueError(t("profiles.err.no_rules"))
 
         from rules import load_rules_payload
         from presence_rules import load_presence_rules_payload
@@ -712,7 +711,7 @@ class Config:
 
         with self._lock:
             self._ensure_rule_profiles()
-            raw_name = str(name_override or data.get("name") or "导入配置").strip()
+            raw_name = str(name_override or data.get("name") or t("profiles.imported_default_name")).strip()
             name = self._unique_profile_name(raw_name)
             item = {
                 "id": self.new_profile_id(),

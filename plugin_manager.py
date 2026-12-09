@@ -230,14 +230,16 @@ class BuiltinMutualFriendsPlugin(BasePlugin):
             matched_count = sum(1 for f in friends if (f.get("id") or f.get("userId")) in target_uids)
             hit = compare_count(rule.operator, matched_count, rule.count)
             actual_count = matched_count
-            reason = t("matcher.mutual_target_reason", count=matched_count)
+            reason_spec = i18n.spec("matcher.mutual_target_reason", count=matched_count)
+            reason = i18n.render_spec(reason_spec)
         else:
             count = context.get_mutual_count(uid) if context else None
             if count is None:
                 return None
             hit = compare_count(rule.operator, count, rule.count)
             actual_count = count
-            reason = t("matcher.mutual_reason", count=count)
+            reason_spec = i18n.spec("matcher.mutual_reason", count=count)
+            reason = i18n.render_spec(reason_spec)
 
         if not hit:
             return None
@@ -252,6 +254,7 @@ class BuiltinMutualFriendsPlugin(BasePlugin):
             "tag_text": display_name,
             "tag_color": rule.color,
             "reason": reason,
+            "reason_spec": reason_spec,
             "type": MUTUAL,
             "actual_count": actual_count,
             "action": {"type": "detail"},
@@ -331,6 +334,25 @@ class BuiltinLanguagePlugin(BasePlugin):
 # 外部插件（目录格式：plugin.json + plugin.py）
 # =====================================================================
 
+def _resolve_manifest_text(obj, key, default=""):
+    """从插件 manifest 对象中按当前语言读取本地化字段，支持 <key>_i18n 与 i18n.<lang>.<key>。"""
+    if not isinstance(obj, dict):
+        return str(default or "")
+    fallback = obj.get(key) or default
+    i18n_map = obj.get(key + "_i18n")
+    if isinstance(i18n_map, dict):
+        resolved = i18n.resolve_i18n_map(i18n_map, fallback=fallback)
+        if resolved:
+            return resolved
+    locales_map = obj.get("i18n")
+    if isinstance(locales_map, dict):
+        lang = i18n.get_language()
+        lang_dict = locales_map.get(lang) or locales_map.get(i18n.DEFAULT_LANGUAGE)
+        if isinstance(lang_dict, dict) and lang_dict.get(key):
+            return str(lang_dict[key])
+    return str(fallback or "")
+
+
 class DirectoryPlugin(BasePlugin):
     """从文件夹加载的外部插件。"""
     def __init__(self, folder_path: str, source: str = "custom", context=None):
@@ -339,7 +361,43 @@ class DirectoryPlugin(BasePlugin):
         self.source = source
         self.module = None
         self.instance = None
+        self.manifest = {}
+        self._error_spec = None
+        self._raw_error = ""
         self._load()
+
+    @property
+    def name(self):
+        return _resolve_manifest_text(self.manifest, "name", default=self.id)
+
+    @name.setter
+    def name(self, value):
+        if isinstance(self.manifest, dict):
+            self.manifest["name"] = value
+
+    @property
+    def description(self):
+        return _resolve_manifest_text(self.manifest, "description", default="")
+
+    @description.setter
+    def description(self, value):
+        if isinstance(self.manifest, dict):
+            self.manifest["description"] = value
+
+    @property
+    def error(self):
+        if self._error_spec is not None:
+            return i18n.render_spec(self._error_spec)
+        return self._raw_error
+
+    @error.setter
+    def error(self, value):
+        if i18n.is_spec(value):
+            self._error_spec = value
+            self._raw_error = ""
+        else:
+            self._error_spec = None
+            self._raw_error = str(value or "")
 
     def _load(self):
         json_path = os.path.join(self.path, "plugin.json")
@@ -351,29 +409,32 @@ class DirectoryPlugin(BasePlugin):
                 with open(target_json, "r", encoding="utf-8") as f:
                     manifest = json.load(f)
             except Exception as e:
-                self.error = f"读取配置失败: {e}"
+                self._error_spec = i18n.spec("plugins.err.manifest_read", err=str(e))
 
-        self.id = manifest.get("id") or os.path.basename(self.path)
-        self.name = manifest.get("name") or self.id
-        self.version = manifest.get("version") or "1.0.0"
-        self.author = manifest.get("author") or ""
-        self.description = manifest.get("description") or ""
-        self.manifest = manifest
-        self.rule_types = manifest.get("rule_types") or ([manifest["rule_type"]] if manifest.get("rule_type") else [])
+        self.manifest = manifest if isinstance(manifest, dict) else {}
+        self.id = self.manifest.get("id") or os.path.basename(self.path)
+        self.version = self.manifest.get("version") or "1.0.0"
+        self.author = self.manifest.get("author") or ""
+        self.rule_types = self.manifest.get("rule_types") or (
+            [self.manifest["rule_type"]] if self.manifest.get("rule_type") else []
+        )
         if not self.rule_types:
             self.rule_types = [{
                 "type": self.id,
-                "name": self.name,
+                "name": self.manifest.get("name") or self.id,
+                "name_i18n": self.manifest.get("name_i18n"),
                 "plugin_id": self.id,
-                "description": self.description,
-                "default_name": self.name,
+                "description": self.manifest.get("description") or "",
+                "description_i18n": self.manifest.get("description_i18n"),
+                "default_name": self.manifest.get("name") or self.id,
+                "default_name_i18n": self.manifest.get("name_i18n"),
                 "default_color": "#ffd700",
                 "fields": [],
             }]
 
         py_path = os.path.join(self.path, "plugin.py")
         if not os.path.exists(py_path):
-            self.error = "缺少 plugin.py 入口文件"
+            self._error_spec = i18n.spec("plugins.err.missing_entry")
             return
 
         module_name = f"vrc_radar_plugin_{self.id}_{abs(hash(self.path))}"
@@ -395,19 +456,41 @@ class DirectoryPlugin(BasePlugin):
                     self.instance = mod
                 self.error = ""
             else:
-                self.error = "无法构建模块规格"
+                self._error_spec = i18n.spec("plugins.err.bad_spec")
         except Exception as e:
-            self.error = f"加载脚本出错: {e}"
+            self._error_spec = i18n.spec("plugins.err.load_script", err=str(e))
+
+    def _localize_rule_type(self, rt: dict) -> dict:
+        out = dict(rt)
+        out["name"] = _resolve_manifest_text(rt, "name", default=rt.get("type") or self.name)
+        out["description"] = _resolve_manifest_text(rt, "description", default="")
+        if "default_name" in rt or "default_name_i18n" in rt:
+            out["default_name"] = _resolve_manifest_text(rt, "default_name", default=out["name"])
+        raw_fields = rt.get("fields")
+        if isinstance(raw_fields, list):
+            loc_fields = []
+            for f in raw_fields:
+                if isinstance(f, dict):
+                    fc = dict(f)
+                    fc["label"] = _resolve_manifest_text(f, "label", default=f.get("key") or "")
+                    loc_fields.append(fc)
+                else:
+                    loc_fields.append(f)
+            out["fields"] = loc_fields
+        return out
 
     def get_rule_types(self) -> List[dict]:
+        raw = None
         if hasattr(self.instance, "get_rule_types") and callable(self.instance.get_rule_types):
             try:
                 custom_types = self.instance.get_rule_types()
                 if isinstance(custom_types, list) and custom_types:
-                    return custom_types
+                    raw = custom_types
             except Exception:
                 pass
-        return self.rule_types or []
+        if raw is None:
+            raw = self.rule_types or []
+        return [self._localize_rule_type(rt) if isinstance(rt, dict) else rt for rt in raw]
 
     def match_rule(self, context, user_info: PluginUserInfo, rule: dict) -> Optional[Any]:
         if self.error or not self.instance:
@@ -432,7 +515,7 @@ class DirectoryPlugin(BasePlugin):
             else:
                 return fn(user_info)
         except Exception as exc:
-            print(f"[插件错误] {self.name} 运行 match_rule 失败: {exc}")
+            print(t("plugins.log.match_failed", name=self.name, err=exc))
             return None
 
     def match(self, context, user_info: PluginUserInfo):
@@ -446,7 +529,7 @@ class DirectoryPlugin(BasePlugin):
             try:
                 fn(action, user_info, match_entry)
             except Exception as exc:
-                print(f"[插件错误] {self.name} 执行动作失败: {exc}")
+                print(t("plugins.log.action_failed", name=self.name, err=exc))
 
 
 # =====================================================================
@@ -606,7 +689,7 @@ class PluginManager:
             try:
                 res = plugin.match_rule(self, user_info, r_dict)
             except Exception as e:
-                print(f"[插件异常] {plugin.name} 规则「{r_dict.get('name')}」匹配失败: {e}")
+                print(t("plugins.log.rule_exception", name=plugin.name, rule=r_dict.get("name"), err=e))
                 continue
 
             if not res:
@@ -618,7 +701,14 @@ class PluginManager:
                     continue
                 tag_text = it.get("tag_text") or it.get("name") or r_dict.get("name") or plugin.name
                 tag_color = it.get("tag_color") or it.get("color") or r_dict.get("color") or "#ffd700"
-                reason = it.get("reason") or ""
+                reason_spec = it.get("reason_spec")
+                reason_i18n = it.get("reason_i18n")
+                if i18n.is_spec(reason_spec):
+                    reason = i18n.render_spec(reason_spec)
+                elif isinstance(reason_i18n, dict):
+                    reason = i18n.resolve_i18n_map(reason_i18n, fallback=it.get("reason") or "")
+                else:
+                    reason = it.get("reason") or ""
                 action = it.get("action")
                 if not action:
                     action = {"type": "detail"}
@@ -633,6 +723,10 @@ class PluginManager:
                     "plugin_id": plugin.id,
                     "action": action,
                 }
+                if i18n.is_spec(reason_spec):
+                    entry["reason_spec"] = reason_spec
+                if isinstance(reason_i18n, dict):
+                    entry["reason_i18n"] = dict(reason_i18n)
                 results.append(entry)
         return results
 
@@ -648,7 +742,7 @@ class PluginManager:
                     webbrowser.open(url)
                     return
                 except Exception as exc:
-                    print(f"打开网页失败: {exc}")
+                    print(t("plugins.log.open_url_failed", err=exc))
         elif atype == "detail":
             if on_show_detail:
                 on_show_detail(match)

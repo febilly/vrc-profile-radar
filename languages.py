@@ -315,7 +315,7 @@ def fetch_spoken_languages(api=None, timeout=15):
                 return get_spoken_languages(), False, "HTTP %s" % resp.status_code
             opts = extract_spoken_languages_from_config(resp.json())
         if not opts:
-            return get_spoken_languages(), False, "API 未返回 SPOKEN_LANGUAGE_OPTIONS"
+            return get_spoken_languages(), False, i18n.t("lang.err.no_options")
         merged = update_spoken_languages(opts, mark_synced=True)
         return merged, True, ""
     except Exception as exc:

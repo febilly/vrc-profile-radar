@@ -87,9 +87,10 @@ def _scan_code_t_keys(root_dir):
                     continue
                 fn = node.func
                 is_t_call = (
-                    (isinstance(fn, ast.Name) and fn.id == "t")
-                    or (isinstance(fn, ast.Attribute) and fn.attr == "t"
+                    (isinstance(fn, ast.Name) and fn.id in ("t", "spec"))
+                    or (isinstance(fn, ast.Attribute) and fn.attr in ("t", "spec")
                         and isinstance(fn.value, ast.Name) and fn.value.id == "i18n")
+                    or (isinstance(fn, ast.Attribute) and fn.attr == "_status_i18n")
                 )
                 if not is_t_call or not node.args:
                     continue

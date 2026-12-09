@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
 
+from i18n import t
 import rules as rules_mod
 
 
@@ -65,7 +66,7 @@ class LLMMatcher:
         结果会写入 LLM 结果缓存（按数量上限 LRU 淘汰）。
         """
         if not self.configured:
-            raise LLMNotConfigured("LLM API Key 未配置")
+            raise LLMNotConfigured(t("llm.err.no_api_key"))
 
         results = {}
         pending = []
@@ -116,7 +117,7 @@ class LLMMatcher:
                 try:
                     results.update(self._match_chunk(rule, [user]))
                 except Exception:
-                    results[user["user_id"]] = {"match": False, "reason": "LLM请求失败"}
+                    results[user["user_id"]] = {"match": False, "reason": t("llm.err.request_failed")}
             return results
 
     def _match_chunk(self, rule, chunk):
@@ -134,15 +135,12 @@ class LLMMatcher:
             }
             for u in chunk
         ]
-        system = (
-            "你是一个规则匹配引擎。根据给定的规则，逐个判断每个 VRChat 用户的资料是否符合。"
-            '只输出一个 JSON 对象，格式：{"results": [{"id": "<用户id>", "match": true或false, '
-            '"reason": "<20字以内的简短理由>"}]}。'
-            "用户列表中的每一个人都必须有一条对应结果，不得遗漏或增减。reason 用简体中文。"
-        )
-        user_content = "## 匹配规则\n%s\n\n## 用户列表\n%s" % (
-            rule.prompt,
-            json.dumps(user_list, ensure_ascii=False),
+        schema = '{"results": [{"id": "<user_id>", "match": true, "reason": "<short reason>"}]}'
+        system = t("llm.system_prompt", schema=schema)
+        user_content = t(
+            "llm.user_prompt",
+            rule=rule.prompt,
+            users=json.dumps(user_list, ensure_ascii=False),
         )
 
         resp = requests.post(
@@ -164,7 +162,7 @@ class LLMMatcher:
 
         parsed = extract_json(content)
         if not parsed or not isinstance(parsed.get("results"), list):
-            raise ValueError("无法解析 LLM 输出")
+            raise ValueError(t("llm.err.parse_failed"))
 
         results = {}
         by_id = {}
@@ -175,7 +173,7 @@ class LLMMatcher:
             uid = user["user_id"]
             item = by_id.get(uid)
             if item is None:
-                results[uid] = {"match": False, "reason": "LLM未返回该用户"}
+                results[uid] = {"match": False, "reason": t("llm.err.user_missing")}
             else:
                 results[uid] = {
                     "match": bool(item.get("match")),

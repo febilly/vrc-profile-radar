@@ -20,6 +20,9 @@ from datetime import datetime
 
 import requests
 
+import i18n
+from i18n import t
+
 BASE_URL = "https://api.vrchat.cloud/api/1"
 DEFAULT_UA = "profile-check/1.0 (personal VRChat profile matcher; contact: local-user)"
 VALID_STATUSES = ("join me", "active", "ask me", "busy")
@@ -51,12 +54,12 @@ _init_vt_mode()
 
 
 def _log_api(method, path, status_code=None, status_text=None, duration_ms=None,
-             attempt=0, detail=None):
+             attempt=0, detail=None, is_error=False):
     """在控制台输出带时间戳和 ANSI 彩色的 VRChat API 请求日志。"""
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     time_str = f"\033[90m[{ts}]\033[0m"
     tag_str = "\033[1;96m[VRChat API]\033[0m"
-    attempt_str = f" \033[33m(重试 {attempt}/2)\033[0m" if attempt > 0 else ""
+    attempt_str = f" \033[33m({t('api.log.retry_tag', attempt=attempt)})\033[0m" if attempt > 0 else ""
     method_str = f"\033[1;37m{method}\033[0m"
     path_str = f"\033[97m{path}\033[0m"
 
@@ -90,7 +93,7 @@ def _log_api(method, path, status_code=None, status_text=None, duration_ms=None,
     if detail:
         if status_code == 429 or "429" in (status_text or ""):
             detail_str = f" \033[33m[{detail}]\033[0m"
-        elif status_code == 401 or "401" in (status_text or "") or "错误" in (status_text or ""):
+        elif is_error or status_code == 401 or "401" in (status_text or ""):
             detail_str = f" \033[91m[{detail}]\033[0m"
         else:
             detail_str = f" \033[90m[{detail}]\033[0m"
@@ -99,9 +102,10 @@ def _log_api(method, path, status_code=None, status_text=None, duration_ms=None,
 
 
 class VRChatAPIError(Exception):
-    def __init__(self, message, status=None):
+    def __init__(self, message, status=None, i18n_spec=None):
         super().__init__(message)
         self.status = status
+        self.i18n_spec = i18n_spec
 
 
 class VRChatAPI:
@@ -222,11 +226,15 @@ class VRChatAPI:
                 duration_ms = (time.perf_counter() - t0) * 1000
             except requests.RequestException as exc:
                 duration_ms = (time.perf_counter() - t0) * 1000
-                last_error = VRChatAPIError("网络错误: %s" % exc)
+                err_spec = i18n.spec("api.err.network", err=str(exc))
+                last_error = VRChatAPIError(i18n.render_spec(err_spec), i18n_spec=err_spec)
                 retry_delay = 1.5 * (attempt + 1)
-                retry_info = f"，将在 {retry_delay:.1f}s 后重试 ({attempt + 1}/2)" if attempt < 2 else "，重试耗尽"
-                _log_api(method, path, status_text="网络错误", duration_ms=duration_ms, attempt=attempt,
-                         detail=f"{exc}{retry_info}")
+                retry_info = (
+                    t("api.log.retry_in", delay=retry_delay, attempt=attempt + 1)
+                    if attempt < 2 else t("api.log.retry_exhausted")
+                )
+                _log_api(method, path, status_text=t("api.err.network_generic"), duration_ms=duration_ms,
+                         attempt=attempt, detail=f"{exc}{retry_info}", is_error=True)
                 time.sleep(retry_delay)
                 continue
 
@@ -245,11 +253,16 @@ class VRChatAPI:
                             self._consecutive_successes = 0
                     return data
                 except ValueError:
-                    last_error = VRChatAPIError("返回的不是 JSON")
+                    err_spec = i18n.spec("api.err.non_json")
+                    last_error = VRChatAPIError(i18n.render_spec(err_spec), i18n_spec=err_spec)
                     retry_delay = 1.5 * (attempt + 1)
-                    retry_info = f"，将在 {retry_delay:.1f}s 后重试 ({attempt + 1}/2)" if attempt < 2 else "，重试耗尽"
-                    _log_api(method, path, status_code=200, status_text="200 (非 JSON)", duration_ms=duration_ms,
-                             attempt=attempt, detail=f"响应无法解析为 JSON{retry_info}")
+                    retry_info = (
+                        t("api.log.retry_in", delay=retry_delay, attempt=attempt + 1)
+                        if attempt < 2 else t("api.log.retry_exhausted")
+                    )
+                    _log_api(method, path, status_code=200, status_text=t("api.log.non_json_status"),
+                             duration_ms=duration_ms, attempt=attempt,
+                             detail=f"{t('api.log.non_json_detail')}{retry_info}")
                     time.sleep(retry_delay)
                     continue
 
@@ -266,28 +279,40 @@ class VRChatAPI:
                     now = time.monotonic()
                     self._blocked_until = now + retry_after
                     self._last_token_time = self._blocked_until
-                retry_info = f"触发限流，退避 {retry_after:.1f}s 后重试 ({attempt + 1}/2)" if attempt < 2 else "触发限流 (429)，重试耗尽"
+                retry_info = (
+                    t("api.log.rate_limit_retry", delay=retry_after, attempt=attempt + 1)
+                    if attempt < 2 else t("api.log.rate_limit_exhausted")
+                )
                 _log_api(method, path, status_code=429, duration_ms=duration_ms, attempt=attempt, detail=retry_info)
                 time.sleep(retry_after)
-                last_error = VRChatAPIError("触发限流(429)", status=429)
+                err_spec = i18n.spec("api.err.rate_limited")
+                last_error = VRChatAPIError(i18n.render_spec(err_spec), status=429, i18n_spec=err_spec)
                 continue
 
             if resp.status_code == 401:
-                _log_api(method, path, status_code=401, duration_ms=duration_ms, attempt=attempt, detail="Cookie 无效或已过期")
-                raise VRChatAPIError("Cookie 无效或已过期(401)", status=401)
+                err_spec = i18n.spec("api.err.unauthorized")
+                msg = i18n.render_spec(err_spec)
+                _log_api(method, path, status_code=401, duration_ms=duration_ms, attempt=attempt, detail=msg)
+                raise VRChatAPIError(msg, status=401, i18n_spec=err_spec)
 
             if resp.status_code == 404:
-                _log_api(method, path, status_code=404, duration_ms=duration_ms, attempt=attempt, detail="用户不存在")
-                raise VRChatAPIError("用户不存在(404)", status=404)
+                err_spec = i18n.spec("api.err.not_found")
+                msg = i18n.render_spec(err_spec)
+                _log_api(method, path, status_code=404, duration_ms=duration_ms, attempt=attempt, detail=msg)
+                raise VRChatAPIError(msg, status=404, i18n_spec=err_spec)
 
             retry_delay = 1.5 * (attempt + 1)
-            retry_info = f"，将在 {retry_delay:.1f}s 后重试 ({attempt + 1}/2)" if attempt < 2 else "，重试耗尽"
+            retry_info = (
+                t("api.log.retry_in", delay=retry_delay, attempt=attempt + 1)
+                if attempt < 2 else t("api.log.retry_exhausted")
+            )
             _log_api(method, path, status_code=resp.status_code, duration_ms=duration_ms, attempt=attempt,
-                     detail=f"HTTP 异常状态码{retry_info}")
+                     detail=f"{t('api.log.http_error')}{retry_info}")
             last_error = VRChatAPIError("HTTP %s" % resp.status_code, status=resp.status_code)
             time.sleep(retry_delay)
 
-        raise last_error or VRChatAPIError("请求失败")
+        err_spec = i18n.spec("api.err.request_failed")
+        raise last_error or VRChatAPIError(i18n.render_spec(err_spec), i18n_spec=err_spec)
 
     def get_config(self):
         """获取 VRChat 公开客户端配置（无需 Cookie，含 constants.LANGUAGE.SPOKEN_LANGUAGE_OPTIONS）。"""
@@ -305,11 +330,11 @@ class VRChatAPI:
     def update_status(self, user_id, status=None, status_description=None):
         """更新自己的 VRChat 在线状态与状态描述（statusDescription 最长 32 字符）。"""
         if not user_id:
-            raise ValueError("user_id 不能为空")
+            raise ValueError(t("api.err.empty_user_id"))
         payload = {}
         if status is not None:
             if status not in VALID_STATUSES:
-                raise ValueError("无效的 status: %r" % (status,))
+                raise ValueError(t("api.err.invalid_status", status=repr(status)))
             payload["status"] = status
         if status_description is not None:
             payload["statusDescription"] = truncate_status_description(status_description)

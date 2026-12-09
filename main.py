@@ -13,6 +13,7 @@ import sys
 import time
 
 import config as config_mod
+import i18n
 from i18n import t
 from cache_store import CacheStore
 from matcher import Matcher
@@ -39,7 +40,7 @@ def run_console(matcher, presence_engine=None, osc=None):
         if etype == "status":
             text = event.get("text") or ""
             if text:
-                print("[状态] %s" % text)
+                print(t("console.status", text=text))
         elif etype == "matches":
             current = {}
             for match in event.get("matches", []):
@@ -47,28 +48,29 @@ def run_console(matcher, presence_engine=None, osc=None):
                 current[match["user_id"]] = (match.get("name", ""), key)
             for uid, (name, _key) in current.items():
                 if last.get(uid) != (name, _key):
-                    rules = "、".join(
+                    rules = i18n.list_sep().join(
                         "%s(%s)" % (r["name"], r.get("reason", ""))
                         for m in event.get("matches", []) if m["user_id"] == uid
                         for r in m.get("rules", [])
                     )
-                    print("[匹配] %-20s ← %s" % (name, rules))
+                    print(t("console.match", name="%-20s" % name, rules=rules))
             for uid, (name, _key) in last.items():
                 if uid not in current:
-                    print("[离开] %s" % name)
+                    print(t("console.leave", name=name))
             last.clear()
             last.update(current)
         elif etype == "presence_state":
             p_key = (event.get("active_rule_id"), event.get("effective_status"), event.get("effective_overlay_text"))
             if p_key != last_pres["key"]:
                 last_pres["key"] = p_key
-                print("[状态切换] %s → %s | %s" % (
-                    event.get("active_rule_name") or "-",
-                    event.get("effective_status_label") or "-",
-                    event.get("effective_overlay_text") or "",
+                print(t(
+                    "console.presence",
+                    rule=event.get("active_rule_name") or "-",
+                    status=event.get("effective_status_label") or "-",
+                    text=event.get("effective_overlay_text") or "",
                 ))
         elif etype == "presence_reminder":
-            print("[提醒] %s" % (event.get("text") or event.get("rule_name") or ""))
+            print(t("console.reminder", text=event.get("text") or event.get("rule_name") or ""))
 
     matcher.sinks.append(sink)
     db_lock_state = {"warned_at": 0.0, "was_locked": False}
@@ -95,7 +97,7 @@ def run_console(matcher, presence_engine=None, osc=None):
         presence_engine.sinks.append(sink)
         presence_engine.start()
     matcher.start()
-    print("控制台模式运行中，Ctrl+C 退出。")
+    print(t("console.running"))
     try:
         while True:
             time.sleep(0.5)
@@ -107,7 +109,7 @@ def run_console(matcher, presence_engine=None, osc=None):
             osc.stop()
         if cache_obj is not None and hasattr(cache_obj, "close"):
             cache_obj.close()
-        print("已退出。")
+        print(t("console.exited"))
 
 
 def run_gui(cfg, cache, matcher, demo, presence_engine=None, osc=None):
@@ -171,12 +173,13 @@ def run_gui(cfg, cache, matcher, demo, presence_engine=None, osc=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="VRC 社交助手 (VRC Social Assistant)")
-    parser.add_argument("--demo", action="store_true", help="演示模式（假数据）")
-    parser.add_argument("--console", action="store_true", help="无界面控制台模式")
-    parser.add_argument("--check", action="store_true", help="运行自检测试")
-    parser.add_argument("--config", help="config.json 路径")
-    parser.add_argument("--log-dir", help="覆盖 VRChat 日志目录")
+    i18n.set_language(i18n.detect_system_language())
+    parser = argparse.ArgumentParser(description=t("cli.desc"))
+    parser.add_argument("--demo", action="store_true", help=t("cli.help.demo"))
+    parser.add_argument("--console", action="store_true", help=t("cli.help.console"))
+    parser.add_argument("--check", action="store_true", help=t("cli.help.check"))
+    parser.add_argument("--config", help=t("cli.help.config"))
+    parser.add_argument("--log-dir", help=t("cli.help.log_dir"))
     parser.add_argument("--clear-llm-cache", action="store_true")
     parser.add_argument("--clear-profile-cache", action="store_true")
     args = parser.parse_args()
@@ -188,7 +191,7 @@ def main():
     try:
         cfg = config_mod.Config(args.config)
     except config_mod.DataMigrationError as exc:
-        print("错误：%s" % exc, file=sys.stderr)
+        print(t("console.error", err=exc), file=sys.stderr)
         if not args.console:
             try:
                 import tkinter as tk
@@ -203,10 +206,10 @@ def main():
     cache = CacheStore(cfg.cache_path)
     if args.clear_llm_cache:
         cache.clear_llm()
-        print("LLM 缓存已清空")
+        print(t("console.llm_cleared"))
     if args.clear_profile_cache:
         cache.clear_profiles()
-        print("资料缓存已清空")
+        print(t("console.profiles_cleared"))
 
     api = build_api(cfg)
     matcher = Matcher(cfg, cache, api=api)
@@ -225,7 +228,7 @@ def main():
         tailer.start()
         osc.start()
         if not args.console:
-            print("监控日志位置: 自动（新版 VRChat 根目录 + 旧版 Output Log 子目录）")
+            print(t("console.log_auto"))
 
     if args.console:
         run_console(matcher, presence_engine=presence_engine, osc=osc)
@@ -234,7 +237,7 @@ def main():
     try:
         import tkinter  # noqa: F401
     except ImportError:
-        print("未安装 tkinter，退回控制台模式。")
+        print(t("console.no_tk"))
         run_console(matcher, presence_engine=presence_engine, osc=osc)
         return
 

@@ -14,6 +14,7 @@ import threading
 import time
 from typing import Callable, Optional
 
+import i18n
 from i18n import t
 from presence_osc import is_vrchat_running
 from presence_rules import (
@@ -87,6 +88,8 @@ class PresenceEngine:
         self.me_uid = ""
         self.cookie_valid = None          # None=未测/未知, True=有效, False=失效或未配
         self.api_error = ""
+        self._api_error_spec = None
+        self._api_error_code = ""
 
         # 状态规则保持与切换保护
         self.active_rule_id = ""
@@ -161,13 +164,21 @@ class PresenceEngine:
             self.matcher.refresh_friends_if_needed()
         self._wakeup.set()
 
+    def _set_api_error_locked(self, code="", spec=None, raw=""):
+        self._api_error_code = str(code or "")
+        self._api_error_spec = spec if i18n.is_spec(spec) else None
+        if self._api_error_spec is not None:
+            self.api_error = i18n.render_spec(self._api_error_spec)
+        else:
+            self.api_error = str(raw or "")
+
     def set_api(self, api):
         with self._lock:
             self.api = api
             self._api_gen += 1
             self.me_uid = ""
             self.cookie_valid = None
-            self.api_error = ""
+            self._set_api_error_locked()
             self.last_remote_status = None
             self._reset_api_backoff_locked()
         self._wakeup.set()
@@ -196,7 +207,7 @@ class PresenceEngine:
                 to_status="-",
                 to_desc="",
                 rule_name="-",
-                reason=t("presence.engine.reason_manual_pause", mins=max(1, round(seconds / 60))),
+                reason_spec=i18n.spec("presence.engine.reason_manual_pause", mins=max(1, round(seconds / 60))),
             )
         self._emit_state(force=True)
 
@@ -213,7 +224,7 @@ class PresenceEngine:
                 to_status="-",
                 to_desc="",
                 rule_name="-",
-                reason=t("presence.engine.reason_manual_resume"),
+                reason_spec=i18n.spec("presence.engine.reason_manual_resume"),
             )
         self._wakeup.set()
         self._emit_state(force=True)
@@ -224,7 +235,42 @@ class PresenceEngine:
 
     def get_history(self):
         with self._lock:
-            return list(self.history)
+            out = []
+            for item in self.history:
+                entry = dict(item)
+                rspec = entry.get("reason_spec")
+                if i18n.is_spec(rspec):
+                    rendered = i18n.render_spec(rspec)
+                    cnt = int(entry.get("fail_count", 1) or 1)
+                    if entry.get("is_failure") and cnt > 1:
+                        rendered = "%s (×%d)" % (rendered, cnt)
+                    entry["reason"] = rendered
+                out.append(entry)
+            return out
+
+    def refresh_language(self):
+        """切换界面语言后立即刷新条件评估文案与 API 错误文本（不改写规则自身文本）。"""
+        with self._lock:
+            if self._api_error_spec is not None:
+                self.api_error = i18n.render_spec(self._api_error_spec)
+            ctx = self._last_context
+            if ctx is not None:
+                status_rules = self.get_status_rules()
+                reminder_rules = self.get_reminder_rules()
+                new_eval = {}
+                for rule in status_rules:
+                    conds = rule.get("conditions") or []
+                    cond_res = [evaluate_condition(c, ctx) for c in conds]
+                    all_ok = True if rule.get("is_fallback") else all(ok for ok, _ in cond_res)
+                    new_eval[rule["id"]] = {"matched": bool(rule.get("enabled", True) and all_ok), "conds": cond_res}
+                for rrule in reminder_rules:
+                    conds = rrule.get("conditions") or []
+                    cond_res = [evaluate_condition(c, ctx) for c in conds]
+                    all_ok = bool(conds) and all(ok for ok, _ in cond_res)
+                    new_eval[rrule["id"]] = {"matched": bool(rrule.get("enabled", True) and all_ok), "conds": cond_res}
+                self._rule_eval = new_eval
+        self._emit_state(force=True)
+        self._wakeup.set()
 
     # ---- 生命周期 ----
 
@@ -311,15 +357,19 @@ class PresenceEngine:
         if exc is not None:
             if isinstance(exc, VRChatAPIError) and exc.status == 401:
                 self.cookie_valid = False
-                self.api_error = t("presence.engine.err_401")
+                self._set_api_error_locked(code="401", spec=i18n.spec("presence.engine.err_401"))
             else:
-                self.api_error = str(exc)
+                self._set_api_error_locked(
+                    code="",
+                    spec=getattr(exc, "i18n_spec", None),
+                    raw=str(exc),
+                )
             return None
 
         if not isinstance(me, dict):
             return None
         self.cookie_valid = True
-        self.api_error = ""
+        self._set_api_error_locked()
         if me.get("id"):
             self.me_uid = me["id"]
         remote_status = str(me.get("status") or "")
@@ -337,7 +387,7 @@ class PresenceEngine:
                         to_status=remote_status,
                         to_desc=remote_desc,
                         rule_name="-",
-                        reason=t("presence.engine.reason_manual_override"),
+                        reason_spec=i18n.spec("presence.engine.reason_manual_override"),
                     )
             else:
                 if self.manual_override_paused:
@@ -348,7 +398,7 @@ class PresenceEngine:
                         to_status=remote_status,
                         to_desc=remote_desc,
                         rule_name="-",
-                        reason=t("presence.engine.reason_auto_resume"),
+                        reason_spec=i18n.spec("presence.engine.reason_auto_resume"),
                     )
         return remote_pair
 
@@ -359,7 +409,7 @@ class PresenceEngine:
             gen = self._api_gen
             if not api or not getattr(api, "configured", False):
                 self.cookie_valid = False
-                self.api_error = t("presence.engine.err_no_cookie")
+                self._set_api_error_locked(code="no_cookie", spec=i18n.spec("presence.engine.err_no_cookie"))
                 return None
 
         me, exc = self._fetch_remote_me(api)
@@ -381,8 +431,10 @@ class PresenceEngine:
         delay = min(cap, base * (2 ** exp))
         self._api_retry_after = now + delay
 
-    def _append_history(self, from_status, from_desc, to_status, to_desc, rule_name, reason):
-        self.history.appendleft({
+    def _append_history(self, from_status, from_desc, to_status, to_desc, rule_name, reason="", reason_spec=None):
+        if i18n.is_spec(reason_spec):
+            reason = i18n.render_spec(reason_spec)
+        entry = {
             "time": self._wall_time_fn(),
             "from_status": from_status or "",
             "from_desc": from_desc or "",
@@ -390,20 +442,34 @@ class PresenceEngine:
             "to_desc": to_desc or "",
             "rule": rule_name or "",
             "reason": reason or "",
-        })
+        }
+        if i18n.is_spec(reason_spec):
+            entry["reason_spec"] = reason_spec
+        self.history.appendleft(entry)
 
-    def _append_failure_history(self, from_status, from_desc, to_status, to_desc, rule_name, base_reason):
+    def _append_failure_history(self, from_status, from_desc, to_status, to_desc, rule_name,
+                                base_reason="", reason_spec=None):
         """连续相同的失败原因只记一条并合并为「原因 (×N)」，避免刷屏。"""
-        base = str(base_reason or "切换失败")
+        if i18n.is_spec(reason_spec):
+            base = i18n.render_spec(reason_spec)
+            dedupe_key = reason_spec
+        elif base_reason:
+            base = str(base_reason)
+            dedupe_key = base
+        else:
+            reason_spec = i18n.spec("presence.engine.reason_switch_failed_generic")
+            base = i18n.render_spec(reason_spec)
+            dedupe_key = reason_spec
         if self.history:
             head = self.history[0]
-            if head.get("is_failure") and head.get("raw_reason") == base:
+            head_key = head.get("reason_spec") if i18n.is_spec(head.get("reason_spec")) else head.get("raw_reason")
+            if head.get("is_failure") and head_key == dedupe_key:
                 cnt = int(head.get("fail_count", 1)) + 1
                 head["fail_count"] = cnt
                 head["time"] = self._wall_time_fn()
                 head["reason"] = "%s (×%d)" % (base, cnt)
                 return
-        self.history.appendleft({
+        entry = {
             "time": self._wall_time_fn(),
             "from_status": from_status or "",
             "from_desc": from_desc or "",
@@ -414,7 +480,10 @@ class PresenceEngine:
             "is_failure": True,
             "raw_reason": base,
             "fail_count": 1,
-        })
+        }
+        if i18n.is_spec(reason_spec):
+            entry["reason_spec"] = reason_spec
+        self.history.appendleft(entry)
 
     def step(self):
         """执行一次完整评估（线程安全，网络请求在锁外执行以免阻塞界面）。"""
@@ -529,9 +598,9 @@ class PresenceEngine:
             if not has_api:
                 self.cookie_valid = False
                 if auto_on:
-                    self.api_error = t("presence.engine.err_no_cookie")
-            elif self.api_error == t("presence.engine.err_no_cookie"):
-                self.api_error = ""
+                    self._set_api_error_locked(code="no_cookie", spec=i18n.spec("presence.engine.err_no_cookie"))
+            elif self._api_error_code == "no_cookie":
+                self._set_api_error_locked()
 
             if auto_on and self.vrc_running and has_api and not self._api_inflight and now >= self._api_retry_after:
                 need_switch = False
@@ -605,16 +674,14 @@ class PresenceEngine:
                 self._record_api_failure_locked(cur_now)
                 if plan["kind"] == "switch":
                     dp = plan["desired_pair"]
+                    err_part = self._api_error_spec or self.api_error or i18n.spec("presence.engine.reason_fetch_failed")
                     self._append_failure_history(
                         from_status="-",
                         from_desc="",
                         to_status=dp[0],
                         to_desc=dp[1],
                         rule_name=plan["rule_name"],
-                        base_reason=t(
-                            "presence.engine.reason_switch_failed",
-                            err=self.api_error or t("presence.engine.reason_fetch_failed"),
-                        ),
+                        reason_spec=i18n.spec("presence.engine.reason_switch_failed", err=err_part),
                     )
                 return
 
@@ -666,7 +733,7 @@ class PresenceEngine:
                         actual_desc = str(put_res.get("statusDescription"))
                 actual_pair = (actual_status, actual_desc)
                 self.cookie_valid = True
-                self.api_error = ""
+                self._set_api_error_locked()
                 self.last_set_status = actual_pair
                 self._last_desired_pair = (desired_status, desired_desc)
                 self.last_remote_status = actual_pair
@@ -677,22 +744,27 @@ class PresenceEngine:
                     to_status=actual_status,
                     to_desc=actual_desc,
                     rule_name=rule_name,
-                    reason=t("presence.engine.reason_rule_switch"),
+                    reason_spec=i18n.spec("presence.engine.reason_rule_switch"),
                 )
             else:
                 self._record_api_failure_locked(self._time_fn())
                 if isinstance(put_exc, VRChatAPIError) and put_exc.status == 401:
                     self.cookie_valid = False
-                    self.api_error = t("presence.engine.err_401")
+                    self._set_api_error_locked(code="401", spec=i18n.spec("presence.engine.err_401"))
                 else:
-                    self.api_error = str(put_exc)
+                    self._set_api_error_locked(
+                        code="",
+                        spec=getattr(put_exc, "i18n_spec", None),
+                        raw=str(put_exc),
+                    )
+                err_part = getattr(put_exc, "i18n_spec", None) or str(put_exc)
                 self._append_failure_history(
                     from_status=remote_pair[0],
                     from_desc=remote_pair[1],
                     to_status=desired_status,
                     to_desc=desired_desc,
                     rule_name=rule_name,
-                    base_reason=t("presence.engine.reason_switch_failed", err=put_exc),
+                    reason_spec=i18n.spec("presence.engine.reason_switch_failed", err=err_part),
                 )
 
     def get_state(self) -> dict:
@@ -703,6 +775,8 @@ class PresenceEngine:
             rem_on = self.is_reminder_enabled()
             timed_left = max(0.0, self.timed_pause_until - now) if self.timed_pause_until > now else 0.0
             hold_left = max(0.0, self.hold_until - now) if self.hold_until > now else 0.0
+            if self._api_error_spec is not None:
+                self.api_error = i18n.render_spec(self._api_error_spec)
 
             # 显示用的状态灯颜色
             display_status = self.effective_status
@@ -735,6 +809,7 @@ class PresenceEngine:
                 "last_set_status": self.last_set_status,
                 "cookie_valid": self.cookie_valid,
                 "api_error": self.api_error,
+                "api_error_code": self._api_error_code,
                 "rule_eval": dict(self._rule_eval),
                 "context": self._last_context,
             }

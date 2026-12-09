@@ -152,3 +152,47 @@ def t(key, lang=None, **kwargs):
 def list_sep(lang=None):
     """各语言的并列项分隔符。"""
     return t("common.list_sep", lang=lang)
+
+
+def spec(key, **kwargs):
+    """构造可延迟/重新渲染的本地化消息规格，供语言切换时动态重渲染。"""
+    return {"_i18n_key": str(key), "kwargs": kwargs}
+
+
+def is_spec(obj):
+    """判断对象是否为 spec() 构造的本地化消息规格。"""
+    return isinstance(obj, dict) and isinstance(obj.get("_i18n_key"), str)
+
+
+def resolve_i18n_map(mapping, fallback="", lang=None):
+    """从 {lang_code: text} 字典中按当前语言取文本，缺失时回退英语与 fallback。"""
+    if not isinstance(mapping, dict):
+        return str(fallback or "")
+    target_lang = normalize_language(lang) if lang else get_language()
+    val = mapping.get(target_lang)
+    if val:
+        return str(val)
+    val = mapping.get(DEFAULT_LANGUAGE)
+    if val:
+        return str(val)
+    return str(fallback or "")
+
+
+def render_spec(obj, lang=None):
+    """将 spec（含嵌套 spec 或带 i18n_spec 的异常）按当前语言或指定 lang 渲染为字符串。"""
+    if obj is None:
+        return ""
+    if not is_spec(obj):
+        if hasattr(obj, "i18n_spec") and is_spec(getattr(obj, "i18n_spec", None)):
+            return render_spec(obj.i18n_spec, lang=lang)
+        return str(obj)
+    raw_kwargs = obj.get("kwargs") or {}
+    resolved = {}
+    for k, v in raw_kwargs.items():
+        if is_spec(v):
+            resolved[k] = render_spec(v, lang=lang)
+        elif hasattr(v, "i18n_spec") and is_spec(getattr(v, "i18n_spec", None)):
+            resolved[k] = render_spec(v.i18n_spec, lang=lang)
+        else:
+            resolved[k] = v
+    return t(obj["_i18n_key"], lang=lang, **resolved)

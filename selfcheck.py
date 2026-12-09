@@ -3187,6 +3187,33 @@ def test_i18n():
 
         # 测试切换语言后：持久化 ui.language，但绝不改写已保存的规则文本；重启后按保存语言启动
         cfg_switch_path = os.path.join(tmpdir, "switch_case", "config.json")
+        # 在隔离的用户插件目录放置一个带 *_i18n 字段的外部插件，确保测试不依赖本地 plugins_dev
+        mock_plug_dir = os.path.join(tmpdir, "switch_case", "plugins", "mock_i18n_plug")
+        os.makedirs(mock_plug_dir, exist_ok=True)
+        import json as _json
+        with open(os.path.join(mock_plug_dir, "plugin.json"), "w", encoding="utf-8") as _pf:
+            _json.dump({
+                "id": "mock_i18n_plug",
+                "name": "示例插件",
+                "name_i18n": {"en": "Sample Plugin", "zh": "示例插件", "ja": "サンプルプラグイン", "ko": "샘플 플러그인"},
+                "version": "1.0.0",
+                "enabled": True,
+                "rule_types": [{
+                    "type": "mock_i18n_rule",
+                    "name": "示例插件",
+                    "name_i18n": {"en": "Sample Plugin", "zh": "示例插件", "ja": "サンプルプラグイン", "ko": "샘플 플러그인"},
+                    "default_name": "默认标签",
+                    "default_name_i18n": {"en": "Default Tag", "zh": "默认标签", "ja": "既定タグ", "ko": "기본 태그"},
+                    "fields": [{
+                        "key": "domain",
+                        "label": "域名",
+                        "label_i18n": {"en": "Domain", "zh": "域名", "ja": "ドメイン", "ko": "도메인"},
+                        "default": "example.com",
+                    }],
+                }],
+            }, _pf, ensure_ascii=False, indent=2)
+        with open(os.path.join(mock_plug_dir, "plugin.py"), "w", encoding="utf-8") as _pf:
+            _pf.write("class Plugin:\n    def match_rule(self, ctx, u, r=None):\n        return None\n")
         with patch("i18n.detect_system_language", return_value="en"):
             cfg_sw = config_mod.Config(cfg_switch_path)
         orig_radar_names = [r["name"] for r in cfg_sw.rules]
@@ -3216,6 +3243,98 @@ def test_i18n():
             en_tabs = [win.notebook.tab(tb, "text").strip() for tb in win.notebook.tabs()]
             check("英语界面顶层标签正确", en_tabs == ["Radar", "Status", "Reminders", "Profiles", "General"], repr(en_tabs))
 
+            # 验证外部插件按钮在英语界面已本地化
+            en_add_btns = [w.cget("text") for w, _ in win.rule_editor.add_bar._items]
+            check("英语界面外部插件新增按钮已本地化",
+                  "+ Sample Plugin" in en_add_btns and "+ 示例插件" not in en_add_btns,
+                  repr(en_add_btns))
+
+            # 先切换到中文并模拟扫描结果、共同好友命中理由、PresenceEngine API 错误与切换记录
+            win.set_language("zh")
+            root.update()
+            matcher._players = {"usr_demo1": {"name": "DemoPlayer", "user_id": "usr_demo1"}}
+            matcher._matches = {
+                "usr_demo1": {
+                    "user_id": "usr_demo1",
+                    "name": "DemoPlayer",
+                    "profile": {"displayName": "DemoPlayer", "bio": "hi"},
+                    "rules": [
+                        {
+                            "id": "example-mutual",
+                            "name": "共同好友≥5",
+                            "type": rules_mod.MUTUAL,
+                            "reason": i18n.t("matcher.mutual_reason", count=8),
+                            "reason_spec": i18n.spec("matcher.mutual_reason", count=8),
+                            "color": "#ffe14d",
+                            "action": {"type": "detail"},
+                        },
+                        {
+                            "id": "plugin:user_search",
+                            "name": "语音翻译",
+                            "type": "plugin",
+                            "reason": "邀请码: abc123",
+                            "reason_i18n": {
+                                "en": "Invite code: abc123",
+                                "zh": "邀请码: abc123",
+                                "ja": "招待コード: abc123",
+                                "ko": "초대 코드: abc123",
+                            },
+                            "color": "#ffd700",
+                            "action": {"type": "detail"},
+                        },
+                    ],
+                }
+            }
+            matcher._status_i18n(
+                "matcher.scan_done",
+                total=19,
+                excluded=i18n.spec("matcher.excluded_part", count=1),
+                matched=3,
+            )
+            matcher._emit_matches()
+            eng.pause_for(1800)
+            with eng._lock:
+                eng.cookie_valid = False
+                eng._set_api_error_locked(code="no_cookie", spec=i18n.spec("presence.engine.err_no_cookie"))
+            ov._poll()
+            ov._do_full_refresh()
+            root.update()
+            zh_sub = ov.sub_label.cget("text")
+            check("中文界面悬浮窗显示中文扫描结果", "扫描完成" in zh_sub, repr(zh_sub))
+
+            # 实时切换到英语：扫描结果、命中理由、插件按钮、状态错误与历史记录必须即时本地化，
+            # 同时绝不改写已有规则名
+            win.set_language("en")
+            root.update()
+            en_sub = ov.sub_label.cget("text")
+            check("切换为英语后悬浮窗扫描结果即时本地化（不再残留中文）",
+                  "Scan complete" in en_sub and "扫描完成" not in en_sub,
+                  repr(en_sub))
+            en_roster = matcher.get_roster()
+            en_reasons = [r["reason"] for e in en_roster for r in e.get("rules", [])]
+            check("切换为英语后共同好友与插件命中理由即时本地化",
+                  "8 mutual friend(s)" in en_reasons and "Invite code: abc123" in en_reasons,
+                  repr(en_reasons))
+            en_hist = eng.get_history()
+            en_state = eng.get_state()
+            check("切换为英语后状态切换历史与 API 错误即时本地化",
+                  bool(en_hist) and "Paused auto-switch" in en_hist[0]["reason"]
+                  and en_state["api_error"] == "Cookie not configured"
+                  and en_state["api_error_code"] == "no_cookie",
+                  repr((en_hist[:1], en_state["api_error"], en_state["api_error_code"])))
+            check("英语下 chip_label 名称+命中词使用英文冒号分隔",
+                  rules_mod.chip_label(
+                      rules_mod.Rule.from_dict({"name": "Tag", "type": "keyword", "display": "name_hits"}),
+                      hits=["cat", "dog"],
+                  ) == "Tag: cat, dog")
+            # 检查不存在的配置报错也随当前语言变化
+            try:
+                cfg_sw.activate_rule_profile("missing-id")
+                en_cfg_err = ""
+            except KeyError as exc:
+                en_cfg_err = str(exc)
+            check("英语下配置文件报错信息已本地化", "Profile not found" in en_cfg_err, repr(en_cfg_err))
+
             # 实时切换到日语
             win.set_language("ja")
             root.update()
@@ -3224,7 +3343,10 @@ def test_i18n():
                   ja_tabs == ["レーダー", "ステータス切替", "リマインダー", "プロファイル", "一般設定"], repr(ja_tabs))
             check("切换为日语后窗口标题与悬浮窗即时更新",
                   "VRC ソーシャルアシスタント" in win.top.title()
-                  and "一致" in ov.title_label.cget("text"))
+                  and "一致" in ov.title_label.cget("text")
+                  and "スキャン完了" in ov.sub_label.cget("text"))
+            ja_add_btns = [w.cget("text") for w, _ in win.rule_editor.add_bar._items]
+            check("日语界面外部插件新增按钮已本地化", "+ サンプルプラグイン" in ja_add_btns, repr(ja_add_btns))
             check("切换语言后 ui.language 已持久化为 ja", cfg_sw.get("ui", "language") == "ja")
             check("切换语言不改写已有内置规则文本",
                   [r["name"] for r in cfg_sw.rules] == orig_radar_names
@@ -3237,6 +3359,13 @@ def test_i18n():
             ko_tabs = [win.notebook.tab(tb, "text").strip() for tb in win.notebook.tabs()]
             check("切换为韩语后主界面顶层标签即时更新",
                   ko_tabs == ["레이더", "상태 전환", "알림", "프로필", "일반 설정"], repr(ko_tabs))
+            check("切换为韩语后悬浮窗扫描结果即时本地化",
+                  "스캔 완료" in ov.sub_label.cget("text"), repr(ov.sub_label.cget("text")))
+            # 验证中/日/韩按钮文案不含重复图标前缀
+            check("多语按钮文案不包含重复 emoji",
+                  not i18n.t("plugins.reload", lang="zh").startswith("🔄")
+                  and not i18n.t("settings.general.open_data_dir", lang="ja").startswith("📂")
+                  and not i18n.t("plugins.open_user", lang="ko").startswith("📂"))
 
             # 模拟重启：系统是英语，但用户曾手动选过韩语 -> 应启动为韩语且仍保留原规则
             with patch("i18n.detect_system_language", return_value="en"):

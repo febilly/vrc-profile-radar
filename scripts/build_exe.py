@@ -96,6 +96,7 @@ def build_exe(root_dir=ROOT_DIR, clean=True):
         "--distpath", dist_dir,
         "--add-data", f"{locales_src}{data_sep}locales",
         "--hidden-import", "version",
+        "--hidden-import", "steamvr_autolaunch",
         "--hidden-import", "presence_ui",
         "--hidden-import", "user_search_dialog",
         "--hidden-import", "demo",

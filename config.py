@@ -232,6 +232,9 @@ def _build_default_config(lang=None):
             "main_w": 820,
             "main_h": 640,
         },
+        "startup": {
+            "steamvr_autolaunch": False,
+        },
         "log_dir": "",
     }
 

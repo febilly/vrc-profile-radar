@@ -18,6 +18,7 @@ import theme
 import i18n
 from i18n import t
 from version import __version__
+import steamvr_autolaunch
 from theme import BG, BG_INPUT, BORDER, FG, FG_DIM, OK, ERR, WARN
 from languages import (
     fetch_spoken_languages,
@@ -2513,8 +2514,9 @@ class GeneralSettingsTab(_BaseSettingsTab):
         self._cookie_section(self.page, r=0)
         self._overlay_section(self.page, r=1)
         self._osc_section(self.page, r=2)
-        self._data_section(self.page, r=3)
-        self._footer(self.page, r=4)
+        self._startup_section(self.page, r=3)
+        self._data_section(self.page, r=4)
+        self._footer(self.page, r=5)
 
     def _cookie_section(self, page, r):
         box = self._section(page, r, t("settings.general.sec_cookie"))
@@ -2592,6 +2594,50 @@ class GeneralSettingsTab(_BaseSettingsTab):
         )
         th_hint.pack(side="left", fill="x", expand=True, padx=(6, 0))
         theme.bind_wraplength(th_hint, th_row, pad=90)
+
+    def _startup_section(self, page, r):
+        box = self._section(page, r, t("settings.general.sec_startup"))
+        key = ("startup", "steamvr_autolaunch")
+        var = tk.BooleanVar(value=bool(self.config.get(*key, default=False)))
+        self.vars[key] = var
+        self.steamvr_autolaunch_chk = ttk.Checkbutton(
+            box,
+            text=t("settings.general.steamvr_autolaunch"),
+            variable=var,
+            command=self._on_steamvr_autolaunch,
+        )
+        self.steamvr_autolaunch_chk.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 3))
+        desc = ttk.Label(
+            box,
+            text=t("settings.general.steamvr_autolaunch_desc"),
+            style="Dim.TLabel",
+            justify="left",
+        )
+        desc.grid(row=1, column=0, columnspan=2, sticky="we")
+        theme.bind_wraplength(desc, box, pad=20)
+
+    def _on_steamvr_autolaunch(self):
+        if self._loading:
+            return
+        key = ("startup", "steamvr_autolaunch")
+        want = bool(self.vars[key].get())
+        data_dir = getattr(self.config, "data_dir", "")
+        ok, err = steamvr_autolaunch.set_steamvr_autolaunch(want, data_dir)
+        if ok:
+            self.config.set(want, *key)
+            msg = t("settings.general.steamvr_enabled") if want else t("settings.general.steamvr_disabled")
+            self._hint(msg, OK)
+        else:
+            self._loading = True
+            try:
+                self.vars[key].set(False)
+            finally:
+                self._loading = False
+            self.config.set(False, *key)
+            if err == "steamvr_not_found":
+                self._hint(t("settings.general.steamvr_not_found"), WARN)
+            else:
+                self._hint(t("settings.general.steamvr_failed", err=err), ERR)
 
     def _data_section(self, page, r):
         box = self._section(page, r, t("settings.general.sec_data"))

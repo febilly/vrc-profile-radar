@@ -119,6 +119,13 @@ def run_gui(cfg, cache, matcher, demo, presence_engine=None, osc=None):
     from overlay import Overlay
     from main_window import MainWindow
 
+    if not demo and cfg.get("startup", "steamvr_autolaunch", default=False):
+        try:
+            import steamvr_autolaunch
+            steamvr_autolaunch.set_steamvr_autolaunch(True, cfg.data_dir)
+        except Exception:
+            pass
+
     theme.enable_high_dpi()          # 必须在创建任何窗口之前
     root = tk.Tk()
     root.withdraw()

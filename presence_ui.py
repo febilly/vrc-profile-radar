@@ -135,21 +135,12 @@ class ConditionListEditor(ttk.Frame):
         _btn(add_box, t("presence.cond_ui.add_btn"), self._add_condition).pack(side="left", padx=(6, 0))
 
         # 条件列表滚动容器
-        wrap = ttk.Frame(self)
-        wrap.pack(fill="both", expand=True)
-        wrap.columnconfigure(0, weight=1)
-        wrap.rowconfigure(0, weight=1)
-
-        self.canvas = tk.Canvas(wrap, highlightthickness=1, highlightbackground=BORDER,
-                                bg=BG_ALT, height=theme.px(140))
-        scroll = ttk.Scrollbar(wrap, orient="vertical", command=self.canvas.yview)
-        self.inner = tk.Frame(self.canvas, bg=BG_ALT)
-        self.inner.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
-        self.canvas.create_window((0, 0), window=self.inner, anchor="nw", tags="inner")
-        self.canvas.configure(yscrollcommand=scroll.set)
-        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure("inner", width=e.width - 2))
-        self.canvas.grid(row=0, column=0, sticky="nsew")
-        scroll.grid(row=0, column=1, sticky="ns")
+        self._scroll_box = theme.ScrollableFrame(
+            self, bg=BG_ALT, inner_bg=BG_ALT, border=True, canvas_height=theme.px(140), pad_right=0,
+        )
+        self._scroll_box.pack(fill="both", expand=True)
+        self.canvas = self._scroll_box.canvas
+        self.inner = self._scroll_box.inner
 
     def set_conditions(self, conditions):
         self._conditions = [copy.deepcopy(c) for c in (conditions or [])]
@@ -871,7 +862,7 @@ class PresenceTab(_EngineRuleTab):
             ("hold", t("presence.ui.col.hold"), 56, "w", False),
             ("summary", t("presence.ui.col.conds"), 260, "w", True),
         ))
-        st_scroll = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.status_tree.yview)
+        st_scroll = theme.AutoScrollbar(tree_wrap, orient="vertical", command=self.status_tree.yview)
         self.status_tree.configure(yscrollcommand=st_scroll.set)
         self.status_tree.grid(row=0, column=0, sticky="nsew")
         st_scroll.grid(row=0, column=1, sticky="ns")
@@ -1136,7 +1127,7 @@ class PresenceTab(_EngineRuleTab):
             ("change", t("presence.ui.hcol.change"), 210, "w", True),
             ("reason", t("presence.ui.hcol.reason"), 210, "w", True),
         ))
-        scroll = ttk.Scrollbar(table_frame, orient="vertical", command=self.history_tree.yview)
+        scroll = theme.AutoScrollbar(table_frame, orient="vertical", command=self.history_tree.yview)
         self.history_tree.configure(yscrollcommand=scroll.set)
         self.history_tree.grid(row=0, column=0, sticky="nsew")
         scroll.grid(row=0, column=1, sticky="ns")
@@ -1430,7 +1421,7 @@ class ReminderTab(_EngineRuleTab):
             ("sound", t("presence.rem.col.sound"), 56, "w", False),
             ("summary", t("presence.ui.col.conds"), 310, "w", True),
         ))
-        rem_scroll = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.reminder_tree.yview)
+        rem_scroll = theme.AutoScrollbar(tree_wrap, orient="vertical", command=self.reminder_tree.yview)
         self.reminder_tree.configure(yscrollcommand=rem_scroll.set)
         self.reminder_tree.grid(row=0, column=0, sticky="nsew")
         rem_scroll.grid(row=0, column=1, sticky="ns")

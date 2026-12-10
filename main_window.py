@@ -1069,7 +1069,7 @@ class RuleEditor(ttk.Frame):
             ("type", t("rule_editor.col.type"), 96, "w", False),
             ("summary", t("rule_editor.col.summary"), 320, "w", True),
         ))
-        tree_scroll = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.tree.yview)
+        tree_scroll = theme.AutoScrollbar(tree_wrap, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=tree_scroll.set)
         self.tree.grid(row=0, column=0, sticky="nsew")
         tree_scroll.grid(row=0, column=1, sticky="ns")
@@ -1077,57 +1077,14 @@ class RuleEditor(ttk.Frame):
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
 
         # 下方规则编辑表单放入可滚动容器，避免矮窗口或长多语言提示挤压内部按钮
-        form_outer = ttk.Frame(self)
-        form_outer.pack(fill="both", expand=True, pady=(8, 0))
-        form_outer.columnconfigure(0, weight=1)
-        form_outer.rowconfigure(0, weight=1)
-        self._form_canvas = tk.Canvas(form_outer, highlightthickness=0, bg=BG)
-        self._form_scroll = ttk.Scrollbar(form_outer, orient="vertical", command=self._form_canvas.yview)
-        self.form_holder = ttk.Frame(self._form_canvas)
-        self._form_win = self._form_canvas.create_window((0, 0), window=self.form_holder, anchor="nw", tags="form")
-        self._form_canvas.configure(yscrollcommand=self._form_scroll.set)
-        self._form_canvas.grid(row=0, column=0, sticky="nsew")
-        self._form_scroll.grid(row=0, column=1, sticky="ns")
-
-        def _sync_form_viewport(_event=None):
-            try:
-                if not self._form_canvas.winfo_exists() or not self.form_holder.winfo_exists():
-                    return
-                cw = self._form_canvas.winfo_width()
-                ch = self._form_canvas.winfo_height()
-                if cw <= 1:
-                    return
-                self._form_canvas.itemconfigure(self._form_win, width=max(1, cw - 2))
-                req_h = max(
-                    self.form_holder.winfo_reqheight(),
-                    max((c.winfo_reqheight() for c in self.form_holder.winfo_children()), default=0),
-                )
-                target_h = max(ch, req_h) if ch > 1 else req_h
-                if target_h > 1:
-                    self._form_canvas.itemconfigure(self._form_win, height=target_h)
-                self._form_canvas.configure(scrollregion=(0, 0, max(1, cw - 2), max(1, target_h)))
-                if req_h > ch + 2 and ch > 1:
-                    self._form_scroll.grid()
-                else:
-                    self._form_scroll.grid_remove()
-            except tk.TclError:
-                pass
-
-        self._sync_form_viewport = _sync_form_viewport
-        self._form_canvas.bind("<Configure>", _sync_form_viewport)
-        self.form_holder.bind("<Configure>", _sync_form_viewport)
-
-        def _on_form_wheel(event):
-            try:
-                if event.widget.winfo_class() in ("Listbox", "Text", "Treeview"):
-                    return
-                if self._form_scroll.winfo_ismapped():
-                    self._form_canvas.yview_scroll(-event.delta // 120, "units")
-            except tk.TclError:
-                pass
-
-        self._form_canvas.bind("<Enter>", lambda _e: self._form_canvas.bind_all("<MouseWheel>", _on_form_wheel))
-        self._form_canvas.bind("<Leave>", lambda _e: self._form_canvas.unbind_all("<MouseWheel>"))
+        self._form_scroll_box = theme.ScrollableFrame(
+            self, bg=BG, pad_right=2, fill_viewport=True, fit_child_height=True,
+        )
+        self._form_scroll_box.pack(fill="both", expand=True, pady=(8, 0))
+        self._form_canvas = self._form_scroll_box.canvas
+        self._form_scroll = self._form_scroll_box.scrollbar
+        self.form_holder = self._form_scroll_box.inner
+        self._sync_form_viewport = self._form_scroll_box.sync
 
         self._reload_tree()
         if self.tree.get_children():
@@ -1415,13 +1372,15 @@ class RuleEditor(ttk.Frame):
 
             list_wrap = ttk.Frame(kw_box)
             list_wrap.pack(side="left", fill="both", expand=True)
+            list_wrap.columnconfigure(0, weight=1)
+            list_wrap.rowconfigure(0, weight=1)
             kw_listbox = tk.Listbox(list_wrap, height=6, bg=BG_INPUT, fg=FG, relief="flat",
                                     highlightthickness=1, highlightbackground=BORDER,
                                     selectbackground="#34435c", font=(theme.FONT, 9),
                                     exportselection=False, activestyle="none")
-            kw_listbox.pack(side="left", fill="both", expand=True)
-            kw_scroll = ttk.Scrollbar(list_wrap, orient="vertical", command=kw_listbox.yview)
-            kw_scroll.pack(side="left", fill="y")
+            kw_listbox.grid(row=0, column=0, sticky="nsew")
+            kw_scroll = theme.AutoScrollbar(list_wrap, orient="vertical", command=kw_listbox.yview)
+            kw_scroll.grid(row=0, column=1, sticky="ns")
             kw_listbox.config(yscrollcommand=kw_scroll.set)
             for k in keywords:
                 kw_listbox.insert("end", k)
@@ -1531,13 +1490,15 @@ class RuleEditor(ttk.Frame):
 
             list_wrap = ttk.Frame(kw_box)
             list_wrap.pack(side="left", fill="both", expand=True)
+            list_wrap.columnconfigure(0, weight=1)
+            list_wrap.rowconfigure(0, weight=1)
             users_listbox = tk.Listbox(list_wrap, height=6, bg=BG_INPUT, fg=FG, relief="flat",
                                        highlightthickness=1, highlightbackground=BORDER,
                                        selectbackground="#34435c", font=(theme.FONT, 9),
                                        exportselection=False, activestyle="none")
-            users_listbox.pack(side="left", fill="both", expand=True)
-            users_scroll = ttk.Scrollbar(list_wrap, orient="vertical", command=users_listbox.yview)
-            users_scroll.pack(side="left", fill="y")
+            users_listbox.grid(row=0, column=0, sticky="nsew")
+            users_scroll = theme.AutoScrollbar(list_wrap, orient="vertical", command=users_listbox.yview)
+            users_scroll.grid(row=0, column=1, sticky="ns")
             users_listbox.config(yscrollcommand=users_scroll.set)
 
             def render_users():
@@ -1635,13 +1596,15 @@ class RuleEditor(ttk.Frame):
 
             list_wrap = ttk.Frame(kw_box)
             list_wrap.pack(side="left", fill="both", expand=True)
+            list_wrap.columnconfigure(0, weight=1)
+            list_wrap.rowconfigure(0, weight=1)
             m_listbox = tk.Listbox(list_wrap, height=6, bg=BG_INPUT, fg=FG, relief="flat",
                                    highlightthickness=1, highlightbackground=BORDER,
                                    selectbackground="#34435c", selectforeground=FG,
                                    font=(theme.FONT, 9), exportselection=False, activestyle="none")
-            m_listbox.pack(side="left", fill="both", expand=True)
-            m_scroll = ttk.Scrollbar(list_wrap, orient="vertical", command=m_listbox.yview)
-            m_scroll.pack(side="left", fill="y")
+            m_listbox.grid(row=0, column=0, sticky="nsew")
+            m_scroll = theme.AutoScrollbar(list_wrap, orient="vertical", command=m_listbox.yview)
+            m_scroll.grid(row=0, column=1, sticky="ns")
             m_listbox.config(yscrollcommand=m_scroll.set)
 
             def render_m_users():
@@ -1713,14 +1676,16 @@ class RuleEditor(ttk.Frame):
 
             sel_wrap = ttk.Frame(lang_box)
             sel_wrap.grid(row=1, column=0, sticky="nsew")
+            sel_wrap.columnconfigure(0, weight=1)
+            sel_wrap.rowconfigure(0, weight=1)
             sel_listbox = tk.Listbox(sel_wrap, height=6, bg=BG_INPUT, fg=FG, relief="flat",
                                      highlightthickness=1, highlightbackground=BORDER,
                                      selectbackground="#34435c", selectforeground=FG,
                                      font=(theme.FONT, 9), exportselection=False, activestyle="none",
                                      selectmode="extended")
-            sel_listbox.pack(side="left", fill="both", expand=True)
-            sel_scroll = ttk.Scrollbar(sel_wrap, orient="vertical", command=sel_listbox.yview)
-            sel_scroll.pack(side="left", fill="y")
+            sel_listbox.grid(row=0, column=0, sticky="nsew")
+            sel_scroll = theme.AutoScrollbar(sel_wrap, orient="vertical", command=sel_listbox.yview)
+            sel_scroll.grid(row=0, column=1, sticky="ns")
             sel_listbox.config(yscrollcommand=sel_scroll.set)
 
             # 中间操作按钮
@@ -1737,14 +1702,16 @@ class RuleEditor(ttk.Frame):
 
             avail_wrap = ttk.Frame(lang_box)
             avail_wrap.grid(row=1, column=2, sticky="nsew")
+            avail_wrap.columnconfigure(0, weight=1)
+            avail_wrap.rowconfigure(0, weight=1)
             avail_listbox = tk.Listbox(avail_wrap, height=6, bg=BG_INPUT, fg=FG, relief="flat",
                                        highlightthickness=1, highlightbackground=BORDER,
                                        selectbackground="#34435c", selectforeground=FG,
                                        font=(theme.FONT, 9), exportselection=False, activestyle="none",
                                        selectmode="extended")
-            avail_listbox.pack(side="left", fill="both", expand=True)
-            avail_scroll = ttk.Scrollbar(avail_wrap, orient="vertical", command=avail_listbox.yview)
-            avail_scroll.pack(side="left", fill="y")
+            avail_listbox.grid(row=0, column=0, sticky="nsew")
+            avail_scroll = theme.AutoScrollbar(avail_wrap, orient="vertical", command=avail_listbox.yview)
+            avail_scroll.grid(row=0, column=1, sticky="ns")
             avail_listbox.config(yscrollcommand=avail_scroll.set)
 
             sync_status = ttk.Label(lang_box, text="", style="Dim.TLabel")
@@ -2117,7 +2084,7 @@ class StatusTab(ttk.Frame):
         self.tree.tag_configure("local", foreground=FG_DIM)
         self.tree.tag_configure("failed", foreground=ERR)
 
-        scrollbar = ttk.Scrollbar(table_frame, orient="vertical", command=self.tree.yview)
+        scrollbar = theme.AutoScrollbar(table_frame, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=scrollbar.set)
         self.tree.grid(row=0, column=0, sticky="nsew")
         scrollbar.grid(row=0, column=1, sticky="ns")
@@ -2229,17 +2196,15 @@ class RulePickDialog(tk.Toplevel):
 
         body = ttk.Frame(self, padding=(10, 0))
         body.pack(fill="both", expand=True)
-        canvas = tk.Canvas(body, highlightthickness=0, bg=BG,
-                           width=theme.px(560),
-                           height=min(len(self.rules) * theme.px(30) + theme.px(10), theme.px(320)))
-        scroll = ttk.Scrollbar(body, orient="vertical", command=canvas.yview)
-        inner = ttk.Frame(canvas)
-        inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.create_window((0, 0), window=inner, anchor="nw", tags="inner")
-        canvas.configure(yscrollcommand=scroll.set)
-        canvas.bind("<Configure>", lambda e: canvas.itemconfigure("inner", width=e.width))
-        canvas.pack(side="left", fill="both", expand=True)
-        scroll.pack(side="right", fill="y")
+        scroll_box = theme.ScrollableFrame(
+            body, bg=BG,
+            canvas_width=theme.px(560),
+            canvas_height=min(len(self.rules) * theme.px(30) + theme.px(10), theme.px(320)),
+            pad_right=0,
+        )
+        scroll_box.pack(fill="both", expand=True)
+        canvas = scroll_box.canvas
+        inner = scroll_box.inner
 
         for i, rule in enumerate(self.rules):
             d = rule.to_dict()
@@ -2261,7 +2226,7 @@ class RulePickDialog(tk.Toplevel):
         self.minsize(theme.px(460), theme.px(240))
 
         self.bind("<Escape>", lambda e: self._cancel())
-        self.grab_set()
+        theme.make_modal_over_parent(self, parent)
 
     def _set_all(self, value):
         for v in self.vars:
@@ -2297,25 +2262,11 @@ class _BaseSettingsTab(ttk.Frame):
         self._loading = False
         self.bind("<Destroy>", self._on_destroy, add="+")
 
-        outer = ttk.Frame(self)
-        outer.pack(fill="both", expand=True)
-        outer.columnconfigure(0, weight=1)
-        outer.rowconfigure(0, weight=1)
-
-        canvas = tk.Canvas(outer, highlightthickness=0, bg=BG)
-        self.canvas = canvas
-        scroll = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
-        page = ttk.Frame(canvas)
-        page.columnconfigure(0, weight=1)
-        page.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.create_window((0, 0), window=page, anchor="nw", tags="page")
-        canvas.configure(yscrollcommand=scroll.set)
-        canvas.itemconfigure("page", width=620)
-        canvas.bind("<Configure>", lambda e: canvas.itemconfigure("page", width=e.width - 4))
-        canvas.bind("<Map>", lambda e: canvas.itemconfigure("page", width=max(1, canvas.winfo_width() - 4)))
-        canvas.pack(side="left", fill="both", expand=True)
-        scroll.pack(side="right", fill="y")
-        self.page = page
+        self._scroll_box = theme.ScrollableFrame(self, bg=BG, pad_right=4)
+        self._scroll_box.pack(fill="both", expand=True)
+        self.canvas = self._scroll_box.canvas
+        self.page = self._scroll_box.inner
+        self.page.columnconfigure(0, weight=1)
         self.status_label = None
 
     def _section(self, page, r, title):
@@ -2807,7 +2758,7 @@ class PluginsTab(ttk.Frame):
             ("status", t("plugins.col.status"), 120, "w", True),
         ))
 
-        scrollbar = ttk.Scrollbar(table_frame, orient="vertical", command=self.tree.yview)
+        scrollbar = theme.AutoScrollbar(table_frame, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=scrollbar.set)
         self.tree.grid(row=0, column=0, sticky="nsew")
         scrollbar.grid(row=0, column=1, sticky="ns")
@@ -2963,9 +2914,9 @@ class _ProfileCreateDialog(tk.Toplevel):
 
         self.bind("<Return>", lambda e: self._confirm())
         self.bind("<Escape>", lambda e: self._cancel())
+        theme.make_modal_over_parent(self, parent)
         entry.focus_set()
         entry.selection_range(0, "end")
-        self.grab_set()
 
     def _confirm(self):
         name = self.name_var.get().strip()
@@ -3015,9 +2966,9 @@ class _ProfileRenameDialog(tk.Toplevel):
 
         self.bind("<Return>", lambda e: self._confirm())
         self.bind("<Escape>", lambda e: self._cancel())
+        theme.make_modal_over_parent(self, parent)
         entry.focus_set()
         entry.selection_range(0, "end")
-        self.grab_set()
 
     def _confirm(self):
         name = self.name_var.get().strip()
@@ -3113,7 +3064,7 @@ class ProfilesTab(ttk.Frame):
         ))
         self.tree.tag_configure("active_profile", background="#25384d")
 
-        scroll = ttk.Scrollbar(table_frame, orient="vertical", command=self.tree.yview)
+        scroll = theme.AutoScrollbar(table_frame, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=scroll.set)
         self.tree.grid(row=0, column=0, sticky="nsew")
         scroll.grid(row=0, column=1, sticky="ns")
@@ -3134,7 +3085,7 @@ class ProfilesTab(ttk.Frame):
             font=(theme.FONT, 9), padx=8, pady=6,
             highlightthickness=1, highlightbackground=BORDER,
         )
-        p_scroll = ttk.Scrollbar(preview_box, orient="vertical", command=self.preview_text.yview)
+        p_scroll = theme.AutoScrollbar(preview_box, orient="vertical", command=self.preview_text.yview)
         self.preview_text.configure(yscrollcommand=p_scroll.set, state="disabled")
         self.preview_text.grid(row=0, column=0, sticky="nsew")
         p_scroll.grid(row=0, column=1, sticky="ns")

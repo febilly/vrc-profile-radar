@@ -2,6 +2,7 @@
 import ctypes
 import hashlib
 import math
+import sys
 import tkinter as tk
 from tkinter import ttk, font as tkfont
 
@@ -261,6 +262,96 @@ def _install_indicators(root, style):
         ])
 
 
+def _spin_arrow_image(direction, bg_color, fg_color, border_color):
+    """画一个高 DPI 清晰抗锯齿的 Spinbox 上/下微调箭头按钮，返回 PIL RGBA 图。"""
+    from PIL import Image, ImageDraw
+
+    w = max(16, px(18))
+    h = max(10, px(11))
+    k = 4
+    bw, bh = w * k, h * k
+    img = Image.new("RGBA", (bw, bh), bg_color)
+    d = ImageDraw.Draw(img)
+
+    # 左侧与中缝细分隔线，让上下按钮层次清晰
+    line_w = max(1, int(round(k * 0.75)))
+    d.line([(0, 0), (0, bh - 1)], fill=border_color, width=line_w)
+    if direction == "up":
+        d.line([(0, bh - 1), (bw - 1, bh - 1)], fill=border_color, width=line_w)
+
+    cx = bw / 2.0
+    cy = bh / 2.0
+    span_x = bw * 0.24
+    span_y = bh * 0.20
+    stroke = max(k, int(round(min(bw, bh) * 0.13)))
+    if direction == "up":
+        pts = [
+            (cx - span_x, cy + span_y * 0.85),
+            (cx, cy - span_y * 0.95),
+            (cx + span_x, cy + span_y * 0.85),
+        ]
+    else:
+        pts = [
+            (cx - span_x, cy - span_y * 0.85),
+            (cx, cy + span_y * 0.95),
+            (cx + span_x, cy - span_y * 0.85),
+        ]
+    d.line(pts, fill=fg_color, width=stroke, joint="curve")
+    r = stroke / 2.0
+    for x, y in (pts[0], pts[-1]):
+        d.ellipse((x - r, y - r, x + r, y + r), fill=fg_color)
+    return img.resize((w, h), Image.LANCZOS)
+
+
+def _install_spinbox_arrows(root, style):
+    """将 clam 主题固定 10px（无 DPI 感知）的 Spinbox 上下箭头替换为高 DPI 抗锯齿箭头按钮。"""
+    try:
+        from PIL import ImageTk
+    except Exception:
+        return
+    images = getattr(root, "_spinbox_arrow_images", None)
+    scale_key = round(SCALE, 3)
+    if images is None or getattr(root, "_spinbox_arrow_scale", None) != scale_key:
+        images = {}
+        for direction in ("up", "down"):
+            for state, bg_c, fg_c in (
+                ("normal", BG_CARD, FG),
+                ("active", BG_HOVER, "#ffffff"),
+                ("pressed", "#3e4249", "#ffffff"),
+                ("disabled", BG_ALT, "#60656e"),
+            ):
+                images[(direction, state)] = ImageTk.PhotoImage(
+                    _spin_arrow_image(direction, bg_c, fg_c, BORDER),
+                    master=root,
+                )
+        root._spinbox_arrow_images = images
+        root._spinbox_arrow_scale = scale_key
+
+    for direction, suffix in (("up", "uparrow"), ("down", "downarrow")):
+        element = "Dark.Spinbox.%s" % suffix
+        if element not in style.element_names():
+            img = lambda st, d=direction: images[(d, st)]
+            style.element_create(
+                element, "image", img("normal"),
+                ("disabled", img("disabled")),
+                ("pressed", img("pressed")),
+                ("active", img("active")),
+                sticky="",
+            )
+
+    style.layout("TSpinbox", [
+        ("Spinbox.field", {"side": "top", "sticky": "nswe", "children": [
+            ("null", {"side": "right", "sticky": "ns", "children": [
+                ("Dark.Spinbox.uparrow", {"side": "top", "sticky": "e"}),
+                ("Dark.Spinbox.downarrow", {"side": "bottom", "sticky": "e"}),
+            ]}),
+            ("Spinbox.padding", {"sticky": "nswe", "children": [
+                ("Spinbox.textarea", {"sticky": "nswe"}),
+            ]}),
+        ]}),
+    ])
+
+
 def apply_dark_style(root):
     # Tk 原生控件全局后备样式（确保 Combobox 弹出列表、Listbox、Text、Menu 等在 Windows 下不回退到默认白色）
     for pattern, value in [
@@ -370,12 +461,13 @@ def apply_dark_style(root):
               selectbackground=[("readonly", BG_INPUT)],
               selectforeground=[("readonly", FG)])
 
-    # 微调数值框
+    # 微调数值框（显式设置 DPI 感知的 arrowsize，并安装高 DPI 抗锯齿箭头按钮）
     style.configure("TSpinbox",
                     fieldbackground=BG_INPUT,
                     background=BG_CARD,
                     foreground=FG,
                     arrowcolor=FG,
+                    arrowsize=px(12),
                     bordercolor=BORDER,
                     lightcolor=BORDER,
                     darkcolor=BORDER,
@@ -389,6 +481,7 @@ def apply_dark_style(root):
               arrowcolor=[("disabled", FG_DIM)],
               bordercolor=[("focus", ACCENT)],
               lightcolor=[("focus", ACCENT)])
+    _install_spinbox_arrows(root, style)
 
     style.configure("TCheckbutton", background=BG, foreground=FG, focuscolor=BG)
     style.map("TCheckbutton", background=[("active", BG)],
@@ -424,9 +517,33 @@ def apply_dark_style(root):
     style.configure("TLabelframe.Label", background=BG, foreground=FG_DIM)
     style.configure("TSeparator", background=BORDER)
     style.configure("Horizontal.TScale", background=BG, troughcolor=BG_ALT,
-                    bordercolor=BORDER, lightcolor=ACCENT, darkcolor=ACCENT)
-    style.configure("TScrollbar", background=BG_CARD, troughcolor=BG,
-                    bordercolor=BG, arrowcolor=FG_DIM, relief="flat")
+                    bordercolor=BORDER, lightcolor=ACCENT, darkcolor=ACCENT,
+                    sliderlength=px(20), arrowsize=px(14), gripcount=0)
+    style.layout("Vertical.TScrollbar", [
+        ("Vertical.Scrollbar.trough", {"sticky": "ns", "children": [
+            ("Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"}),
+        ]}),
+    ])
+    style.layout("Horizontal.TScrollbar", [
+        ("Horizontal.Scrollbar.trough", {"sticky": "we", "children": [
+            ("Horizontal.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"}),
+        ]}),
+    ])
+    style.configure("TScrollbar",
+                    background="#444850",
+                    troughcolor=BG,
+                    bordercolor=BG,
+                    lightcolor="#444850",
+                    darkcolor="#444850",
+                    arrowcolor=FG_DIM,
+                    arrowsize=px(9),
+                    gripcount=0,
+                    borderwidth=0,
+                    relief="flat")
+    style.map("TScrollbar",
+              background=[("pressed", "#78808d"), ("active", "#5e646e"), ("disabled", BG)],
+              lightcolor=[("pressed", "#78808d"), ("active", "#5e646e"), ("disabled", BG)],
+              darkcolor=[("pressed", "#78808d"), ("active", "#5e646e"), ("disabled", BG)])
 
 
 def _ui_font(widget=None, size=9, weight="normal"):
@@ -590,3 +707,537 @@ class FlowFrame(ttk.Frame):
         total_h = y + row_h if self._items else 0
         if total_h > 0:
             self.configure(height=total_h)
+
+
+class AutoScrollbar(tk.Canvas):
+    """现代极简深色垂直滚动条：圆角胶囊滑块、无箭头、不可滚动时自动隐藏、严禁越界拖动。"""
+
+    _THUMB_IDLE = "#444850"
+    _THUMB_HOVER = "#5f6570"
+    _THUMB_DRAG = "#7a8290"
+
+    def __init__(self, parent, command=None, orient="vertical", bg=BG, width=None, auto_hide=True):
+        self._bar_w = int(width) if width is not None else max(8, px(10))
+        super().__init__(
+            parent,
+            width=self._bar_w,
+            height=1,
+            bg=bg,
+            highlightthickness=0,
+            bd=0,
+            relief="flat",
+        )
+        self._command = command
+        self._orient = orient
+        self._auto_hide = bool(auto_hide)
+        self._first = 0.0
+        self._last = 1.0
+        self._needed = False
+        self._hover = False
+        self._dragging = False
+        self._drag_start_y = 0
+        self._drag_start_first = 0.0
+        self._thumb_y1 = 0.0
+        self._thumb_y2 = 0.0
+        self._mgr = None
+        self._pack_info = None
+        self._hidden = False
+
+        self.bind("<Configure>", self._redraw)
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<ButtonPress-1>", self._on_press)
+        self.bind("<B1-Motion>", self._on_motion)
+        self.bind("<ButtonRelease-1>", self._on_release)
+
+    def grid(self, *args, **kwargs):
+        self._mgr = "grid"
+        super().grid(*args, **kwargs)
+        if self._auto_hide and not self._needed:
+            self._hidden = True
+            super().grid_remove()
+        else:
+            self._hidden = False
+
+    def pack(self, *args, **kwargs):
+        self._mgr = "pack"
+        super().pack(*args, **kwargs)
+        try:
+            self._pack_info = self.pack_info()
+        except tk.TclError:
+            self._pack_info = dict(kwargs)
+        if self._auto_hide and not self._needed:
+            self._hidden = True
+            super().pack_forget()
+        else:
+            self._hidden = False
+
+    def _hide(self):
+        if self._hidden:
+            return
+        mgr = self._mgr or self.winfo_manager()
+        if mgr == "grid":
+            self._mgr = "grid"
+            self._hidden = True
+            try:
+                super().grid_remove()
+            except tk.TclError:
+                pass
+        elif mgr == "pack":
+            self._mgr = "pack"
+            try:
+                self._pack_info = self.pack_info()
+            except tk.TclError:
+                pass
+            self._hidden = True
+            try:
+                super().pack_forget()
+            except tk.TclError:
+                pass
+
+    def _show(self):
+        if not self._hidden:
+            return
+        if self._mgr == "grid":
+            self._hidden = False
+            try:
+                super().grid()
+            except tk.TclError:
+                pass
+        elif self._mgr == "pack":
+            self._hidden = False
+            try:
+                super().pack(**(self._pack_info or {"side": "right", "fill": "y"}))
+            except tk.TclError:
+                pass
+
+    def set(self, first, last):
+        try:
+            f = max(0.0, min(1.0, float(first)))
+            l = max(f, min(1.0, float(last)))
+        except (TypeError, ValueError):
+            f, l = 0.0, 1.0
+        self._first = f
+        self._last = l
+        self._needed = (l - f) < 0.999 and not (f <= 0.0005 and l >= 0.9995)
+        if self._auto_hide:
+            if self._needed:
+                self._show()
+            else:
+                self._hide()
+        self._redraw()
+
+    def _thumb_color(self):
+        if self._dragging:
+            return self._THUMB_DRAG
+        if self._hover:
+            return self._THUMB_HOVER
+        return self._THUMB_IDLE
+
+    def _redraw(self, _event=None):
+        try:
+            if not self.winfo_exists():
+                return
+            self.delete("all")
+            if not self._needed:
+                self._thumb_y1 = 0.0
+                self._thumb_y2 = 0.0
+                return
+            w = max(self._bar_w, self.winfo_width())
+            h = self.winfo_height()
+            if h <= 4:
+                return
+            pad_y = max(2, px(2))
+            usable_h = max(1.0, float(h - pad_y * 2))
+            span = max(0.0, min(1.0, self._last - self._first))
+            min_thumb = min(usable_h, float(max(20, px(24))))
+            thumb_h = max(min_thumb, usable_h * span)
+            movable = max(0.0, usable_h - thumb_h)
+            max_first = max(1e-6, 1.0 - span)
+            ratio = max(0.0, min(1.0, self._first / max_first))
+            y1 = pad_y + movable * ratio
+            y2 = y1 + thumb_h
+            self._thumb_y1 = y1
+            self._thumb_y2 = y2
+
+            thumb_w = max(4, int(round(w * 0.56)))
+            x1 = (w - thumb_w) / 2.0
+            x2 = x1 + thumb_w
+            r = min(thumb_w / 2.0, (y2 - y1) / 2.0)
+            color = self._thumb_color()
+            if y2 - y1 <= r * 2.0 + 0.5:
+                self.create_oval(x1, y1, x2, y2, fill=color, outline="")
+            else:
+                self.create_oval(x1, y1, x2, y1 + r * 2.0, fill=color, outline="")
+                self.create_oval(x1, y2 - r * 2.0, x2, y2, fill=color, outline="")
+                self.create_rectangle(x1, y1 + r, x2, y2 - r, fill=color, outline="")
+        except tk.TclError:
+            pass
+
+    def _moveto_clamped(self, frac):
+        if not self._needed or not callable(self._command):
+            return
+        span = max(0.0, min(1.0, self._last - self._first))
+        max_first = max(0.0, 1.0 - span)
+        clamped = max(0.0, min(max_first, float(frac)))
+        try:
+            self._command("moveto", clamped)
+        except tk.TclError:
+            pass
+
+    def _on_enter(self, _event=None):
+        self._hover = True
+        self._redraw()
+
+    def _on_leave(self, _event=None):
+        self._hover = False
+        if not self._dragging:
+            self._redraw()
+
+    def _on_press(self, event):
+        if not self._needed:
+            return
+        self._dragging = True
+        self._drag_start_y = event.y
+        if self._thumb_y1 <= event.y <= self._thumb_y2:
+            self._drag_start_first = self._first
+        else:
+            pad_y = max(2, px(2))
+            usable_h = max(1.0, float(self.winfo_height() - pad_y * 2))
+            thumb_h = max(1.0, self._thumb_y2 - self._thumb_y1)
+            movable = max(1.0, usable_h - thumb_h)
+            span = max(0.0, min(1.0, self._last - self._first))
+            max_first = max(0.0, 1.0 - span)
+            target_ratio = max(0.0, min(1.0, (event.y - pad_y - thumb_h / 2.0) / movable))
+            new_first = target_ratio * max_first
+            self._drag_start_first = new_first
+            self._moveto_clamped(new_first)
+        self._redraw()
+
+    def _on_motion(self, event):
+        if not self._dragging or not self._needed:
+            return
+        pad_y = max(2, px(2))
+        usable_h = max(1.0, float(self.winfo_height() - pad_y * 2))
+        thumb_h = max(1.0, self._thumb_y2 - self._thumb_y1)
+        movable = max(1.0, usable_h - thumb_h)
+        span = max(0.0, min(1.0, self._last - self._first))
+        max_first = max(0.0, 1.0 - span)
+        delta_first = ((event.y - self._drag_start_y) / movable) * max_first
+        self._moveto_clamped(self._drag_start_first + delta_first)
+
+    def _on_release(self, _event=None):
+        if not self._dragging:
+            return
+        self._dragging = False
+        self._redraw()
+
+
+def _install_wheel_dispatcher(widget):
+    """在顶层窗口安装一次滚轮分发器：仅在真正可滚动的容器上滚动，避免 bind_all 泄漏。"""
+    try:
+        top = widget.winfo_toplevel()
+    except tk.TclError:
+        return
+    if getattr(top, "_vrc_wheel_installed", False):
+        return
+    top._vrc_wheel_installed = True
+
+    def _dispatch(event):
+        w = event.widget
+        while w is not None:
+            try:
+                if not w.winfo_exists():
+                    return
+                cls = w.winfo_class()
+            except tk.TclError:
+                return
+            if cls in ("Listbox", "Text", "Treeview"):
+                try:
+                    f, l = w.yview()
+                    if (l - f) < 0.999:
+                        return  # 让原生可滚动控件自行处理
+                except Exception:
+                    return
+            if isinstance(w, ScrollableFrame):
+                if w.is_scrollable:
+                    w._on_wheel(event)
+                    return "break"
+            if w is top:
+                break
+            w = getattr(w, "master", None)
+
+    top.bind("<MouseWheel>", _dispatch, add="+")
+
+
+class ScrollableFrame(ttk.Frame):
+    """防越界可滚动容器：内容未超出视口时自动隐藏滚动条并锁死在顶部，杜绝拖出空白区域。"""
+
+    def __init__(
+        self,
+        parent,
+        bg=BG,
+        inner_bg=None,
+        border=False,
+        canvas_width=None,
+        canvas_height=None,
+        pad_right=2,
+        fill_viewport=False,
+        fit_child_height=False,
+    ):
+        super().__init__(parent)
+        self._bg = bg
+        self._border = bool(border)
+        self._pad_right = int(pad_right)
+        self._fill_viewport = bool(fill_viewport)
+        self._fit_child_height = bool(fit_child_height)
+        self._scrollable = False
+        self._content_h = 1
+        self._view_h = 1
+        self._sync_pending = False
+        self._last_layout = None
+
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+
+        c_kwargs = {
+            "bg": bg,
+            "bd": 0,
+            "highlightthickness": 1 if self._border else 0,
+        }
+        if self._border:
+            c_kwargs["highlightbackground"] = BORDER
+            c_kwargs["highlightcolor"] = BORDER
+        if canvas_width is not None:
+            c_kwargs["width"] = int(canvas_width)
+        if canvas_height is not None:
+            c_kwargs["height"] = int(canvas_height)
+
+        self.canvas = tk.Canvas(self, **c_kwargs)
+        self.scrollbar = AutoScrollbar(self, command=self._on_scrollbar_cmd, bg=bg)
+        if inner_bg is not None:
+            self.inner = tk.Frame(self.canvas, bg=inner_bg)
+        else:
+            self.inner = ttk.Frame(self.canvas)
+
+        self._win_id = self.canvas.create_window((0, 0), window=self.inner, anchor="nw", tags="inner")
+        self.canvas.configure(yscrollcommand=self._on_canvas_yscroll)
+
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        self.scrollbar.grid(row=0, column=1, sticky="ns")
+
+        self.canvas.bind("<Configure>", self._schedule_sync, add="+")
+        self.canvas.bind("<Map>", self._on_map, add="+")
+        self.inner.bind("<Configure>", self._schedule_sync, add="+")
+        _install_wheel_dispatcher(self)
+
+    @property
+    def is_scrollable(self):
+        return self._scrollable
+
+    def _max_top_frac(self):
+        if self._content_h <= self._view_h or self._content_h <= 0:
+            return 0.0
+        return max(0.0, 1.0 - float(self._view_h) / float(self._content_h))
+
+    def _on_canvas_yscroll(self, first, last):
+        if not self._scrollable:
+            self.scrollbar.set(0.0, 1.0)
+            return
+        self.scrollbar.set(first, last)
+
+    def _on_scrollbar_cmd(self, *args):
+        if not self._scrollable or not args:
+            try:
+                self.canvas.yview_moveto(0.0)
+            except tk.TclError:
+                pass
+            return
+        cmd = args[0]
+        try:
+            if cmd == "moveto" and len(args) >= 2:
+                frac = max(0.0, min(self._max_top_frac(), float(args[1])))
+                self.canvas.yview_moveto(frac)
+            else:
+                self.canvas.yview(*args)
+                self._clamp_yview()
+        except (tk.TclError, ValueError):
+            pass
+
+    def _clamp_yview(self):
+        if not self._scrollable:
+            self.canvas.yview_moveto(0.0)
+            return
+        first, _last = self.canvas.yview()
+        max_f = self._max_top_frac()
+        if first < 0.0:
+            self.canvas.yview_moveto(0.0)
+        elif first > max_f:
+            self.canvas.yview_moveto(max_f)
+
+    def _on_wheel(self, event):
+        if not self._scrollable:
+            return
+        delta = getattr(event, "delta", 0) or 0
+        if delta == 0:
+            return
+        steps = -int(delta / 120) if abs(delta) >= 120 else (-1 if delta > 0 else 1)
+        try:
+            self.canvas.yview_scroll(steps * 2, "units")
+            self._clamp_yview()
+        except tk.TclError:
+            pass
+
+    def scroll_to_top(self):
+        try:
+            self.canvas.yview_moveto(0.0)
+        except tk.TclError:
+            pass
+
+    def _on_map(self, _event=None):
+        self._last_layout = None
+        self.sync()
+
+    def _schedule_sync(self, _event=None):
+        if self._sync_pending:
+            return
+        self._sync_pending = True
+        try:
+            self.after_idle(self.sync)
+        except tk.TclError:
+            self._sync_pending = False
+
+    def sync(self, _event=None):
+        self._sync_pending = False
+        try:
+            if not self.winfo_exists() or not self.canvas.winfo_exists() or not self.inner.winfo_exists():
+                return
+            cw = self.canvas.winfo_width()
+            ch = self.canvas.winfo_height()
+            if cw <= 1:
+                return
+            border_px = 2 if self._border else 0
+            inner_w = max(1, cw - border_px - self._pad_right)
+
+            req_h = self.inner.winfo_reqheight()
+            if self._fit_child_height:
+                child_max = max((c.winfo_reqheight() for c in self.inner.winfo_children()), default=0)
+                req_h = max(req_h, child_max)
+
+            view_h = max(1, ch - border_px) if ch > 1 else 1
+            self._view_h = view_h
+
+            if ch > 1 and req_h <= view_h + 1:
+                self._scrollable = False
+                target_h = view_h
+            else:
+                target_h = max(1, req_h)
+                self._scrollable = ch > 1 and target_h > view_h + 1
+            self._content_h = target_h
+
+            layout_sig = (inner_w, target_h if self._fill_viewport else None, target_h, self._scrollable)
+            if layout_sig != self._last_layout:
+                self._last_layout = layout_sig
+                self.canvas.itemconfigure(self._win_id, width=inner_w)
+                if self._fill_viewport:
+                    self.canvas.itemconfigure(self._win_id, height=target_h)
+                self.canvas.configure(scrollregion=(0, 0, inner_w, target_h))
+
+            if not self._scrollable:
+                self.canvas.yview_moveto(0.0)
+                self.scrollbar.set(0.0, 1.0)
+            else:
+                self._clamp_yview()
+                f, l = self.canvas.yview()
+                self.scrollbar.set(f, l)
+        except tk.TclError:
+            pass
+
+
+def _win32_top_hwnd(win):
+    """获取 Tk Toplevel 在 Windows 下的实际外框 HWND。"""
+    if sys.platform != "win32" or not hasattr(ctypes, "windll"):
+        return 0
+    try:
+        wid = int(win.winfo_id())
+        parent_hwnd = int(ctypes.windll.user32.GetParent(wid))
+        return parent_hwnd or wid
+    except Exception:
+        return 0
+
+
+def make_modal_over_parent(dialog, parent):
+    """让对话框仅对所属主窗口模态并居中显示，避免 grab_set() 锁死独立的悬浮窗拖动。"""
+    owner = None
+    try:
+        if parent is not None and parent.winfo_exists():
+            cand = parent.winfo_toplevel()
+            if cand is not dialog and cand.winfo_class() == "Toplevel":
+                try:
+                    if cand.state() != "withdrawn":
+                        owner = cand
+                except tk.TclError:
+                    pass
+    except tk.TclError:
+        owner = None
+
+    if owner is not None:
+        try:
+            dialog.transient(owner)
+        except tk.TclError:
+            pass
+        try:
+            dialog.update_idletasks()
+            ow = owner.winfo_width()
+            oh = owner.winfo_height()
+            ox = owner.winfo_rootx()
+            oy = owner.winfo_rooty()
+            sw = dialog.winfo_screenwidth()
+            sh = dialog.winfo_screenheight()
+            dw = max(dialog.winfo_width(), dialog.winfo_reqwidth())
+            dh = max(dialog.winfo_height(), dialog.winfo_reqheight())
+            if ow > 50 and oh > 50 and 0 <= ox < sw and 0 <= oy < sh:
+                x = max(0, min(sw - dw, ox + (ow - dw) // 2))
+                y = max(0, min(sh - dh, oy + (oh - dh) // 2))
+                dialog.geometry("+%d+%d" % (x, y))
+        except tk.TclError:
+            pass
+
+    # Windows 下仅禁用所属父窗口（原生模态机制），不调用应用级 grab_set()，
+    # 从而确保独立的悬浮窗仍可自由拖动/折叠/右键操作。
+    hwnd_owner = _win32_top_hwnd(owner) if owner is not None else 0
+    if hwnd_owner:
+        user32 = ctypes.windll.user32
+        state = {"released": False}
+        prev_cnt = int(getattr(owner, "_modal_disable_count", 0) or 0)
+        owner._modal_disable_count = prev_cnt + 1
+        try:
+            user32.EnableWindow(hwnd_owner, False)
+        except Exception:
+            pass
+
+        def _release(event=None):
+            if event is not None and event.widget is not dialog:
+                return
+            if state["released"]:
+                return
+            state["released"] = True
+            try:
+                cur_cnt = max(0, int(getattr(owner, "_modal_disable_count", 1) or 1) - 1)
+                owner._modal_disable_count = cur_cnt
+                if cur_cnt == 0 and owner.winfo_exists():
+                    user32.EnableWindow(hwnd_owner, True)
+                    owner.lift()
+            except Exception:
+                try:
+                    user32.EnableWindow(hwnd_owner, True)
+                except Exception:
+                    pass
+
+        dialog.bind("<Destroy>", _release, add="+")
+
+    try:
+        dialog.lift()
+        dialog.focus_set()
+    except tk.TclError:
+        pass

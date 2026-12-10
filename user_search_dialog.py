@@ -52,7 +52,7 @@ class UserSearchDialog(tk.Toplevel):
         self._rows = []           # {"user", "frame", "avatar_label"}
         self._photos = {}
 
-        # 本程序的 root 是 withdrawn 的，不能用 transient；用 grab_set 保持模态
+        # 仅对所属主窗口保持模态（不调用全局 grab_set，避免锁死悬浮窗拖动）
         self.geometry("%dx%d" % (theme.px(420), theme.px(480)))
         self.bind("<Escape>", lambda e: self.destroy())
 
@@ -71,27 +71,18 @@ class UserSearchDialog(tk.Toplevel):
 
         body = ttk.Frame(self, padding=(10, 0))
         body.pack(fill="both", expand=True)
-        self.canvas = tk.Canvas(body, highlightthickness=0, bg=BG)
-        scroll = ttk.Scrollbar(body, orient="vertical", command=self.canvas.yview)
-        self.inner = ttk.Frame(self.canvas)
-        self.inner.bind("<Configure>", lambda e: self.canvas.configure(
-            scrollregion=self.canvas.bbox("all")))
-        self.canvas.create_window((0, 0), window=self.inner, anchor="nw", tags="inner")
-        self.canvas.configure(yscrollcommand=scroll.set)
-        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(
-            "inner", width=e.width))
-        self.canvas.pack(side="left", fill="both", expand=True)
-        scroll.pack(side="right", fill="y")
-        self.canvas.bind_all("<MouseWheel>", lambda e: self.canvas.yview_scroll(
-            -e.delta // 120, "units"))
+        self._scroll_box = theme.ScrollableFrame(body, bg=BG, pad_right=0)
+        self._scroll_box.pack(fill="both", expand=True)
+        self.canvas = self._scroll_box.canvas
+        self.inner = self._scroll_box.inner
 
         tip = ttk.Label(self, text=t("search_dialog.tip"), style="Dim.TLabel", padding=(10, 6), justify="left")
         tip.pack(fill="x", side="bottom")
         theme.bind_wraplength(tip, self, pad=24)
 
+        theme.make_modal_over_parent(self, parent)
         self.query_entry.focus_set()
         self.after(120, self._poll)
-        self.grab_set()
 
     # ---- 搜索 ----
 

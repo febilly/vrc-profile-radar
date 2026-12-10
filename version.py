@@ -1,6 +1,6 @@
 """Application version and repository metadata (single source of truth for UI and release CI)."""
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 GITHUB_OWNER = "febilly"
 GITHUB_REPO = "vrc-social-assistant"

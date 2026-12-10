@@ -668,6 +668,7 @@
   "matcher.mutual_list_failed": "获取共同好友列表失败: {err}",
 
   "default_rules.profile_name": "默认",
+  "default_rules.radar.jp_learner": "日语学习者",
   "default_rules.radar.twitter": "有X(推特)链接",
   "default_rules.radar.exclude": "排除",
   "default_rules.radar.creator": "VRChat创作者(AI判断)",
@@ -676,6 +677,7 @@
   "default_rules.radar.mutual": "共同好友≥5",
   "default_rules.radar.games": "兴趣-游戏",
   "default_rules.radar.rickroll": "rickroll",
+  "default_rules.radar.special_lang": "特殊语言",
   "default_rules.status.afk": "AFK",
   "default_rules.status.afk_overlay": "AFK",
   "default_rules.status.chatting": "聊天中",

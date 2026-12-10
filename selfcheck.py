@@ -1535,9 +1535,48 @@ def test_presence_rules_and_engine():
         check("旧配置自动补全 radar.enabled=True", cfg.get("radar", "enabled") is True)
         check("旧配置自动补全 presence.auto_switch_enabled=False", cfg.get("presence", "auto_switch_enabled") is False)
         check("旧配置自动补全 presence.reminder_enabled=True", cfg.get("presence", "reminder_enabled") is True)
-        check("默认雷达规则包含当前预设的 7 条规则",
+        check("默认雷达规则包含当前预设的 9 条规则",
               [r["name"] for r in config_mod.EXAMPLE_RULES]
-              == ["有X(推特)链接", "排除", "VRChat创作者(AI判断)", "计科", "共同好友≥5", "兴趣-游戏", "rickroll"])
+              == ["日语学习者", "有X(推特)链接", "排除", "VRChat创作者(AI判断)", "计科", "共同好友≥5", "兴趣-游戏", "rickroll", "特殊语言"])
+        sl_rule = Rule.from_dict(next(r for r in config_mod.EXAMPLE_RULES if r["id"] == "example-special-lang"))
+        check("默认「特殊语言」规则配置与匹配正确",
+              sl_rule.type == "language"
+              and sl_rule.languages == ["ase", "tok"]
+              and sl_rule.mode == "any"
+              and sl_rule.color == "#ff5cd6"
+              and sl_rule.display == "hits"
+              and rules_mod.match_language(sl_rule, {"languages": ["ase"]}) == ["American Sign Language"]
+              and rules_mod.match_language(sl_rule, {"languages": ["tok"]}) == ["toki pona"]
+              and rules_mod.match_language(sl_rule, {"languages": ["eng", "jpn"]}) == [])
+        jp_rule = Rule.from_dict(next(r for r in config_mod.EXAMPLE_RULES if r["id"] == "example-jp-learner"))
+        jp_learners = [
+            "VRChatで日本語を勉強中です！",
+            "日本語の勉強してます",
+            "日本語カタコトですがよろしく",
+            "日本語少しだけわかります",
+            "正在学日语，欢迎交流",
+            "日语N3备考中",
+            "Learning Japanese! Say hi!",
+            "I can speak a little Japanese.",
+            "Japanese learner from US",
+            "JLPT N4",
+            "일본어 공부중",
+        ]
+        jp_natives = [
+            "日本語のみ",
+            "日本語しか話せません",
+            "日本人です。日本語で話しかけてください",
+            "日本語OK / English OK",
+            "日本語、英語勉強中",
+            "日本語ちょっと苦手",
+            "I speak Japanese and English",
+            "Studying CS. Native Japanese.",
+            "Language: 日本語 / Japanese",
+        ]
+        missed_jp = [s for s in jp_learners if not rules_mod.match_regex(jp_rule, {"bio": s})]
+        false_jp = [s for s in jp_natives if rules_mod.match_regex(jp_rule, {"bio": s})]
+        check("默认「日语学习者」正则精准命中学习者且不误判日语母语者",
+              not missed_jp and not false_jp, repr((missed_jp, false_jp)))
         check("默认 AI 规则默认关闭",
               next(r for r in config_mod.EXAMPLE_RULES if r["id"] == "example-llm")["enabled"] is False)
         check("旧配置自动补全默认状态规则(含兜底)", len(cfg.get("presence", "status_rules")) == 3)
@@ -3182,7 +3221,8 @@ def test_i18n():
                   and c.get_active_rule_profile()["name"] == expected_profile,
                   repr((i18n.get_language(), c.get_active_rule_profile()["name"])))
             check("首次启动(%s)内置雷达与状态规则按启动语言初始化" % lang,
-                  c.rules[0]["name"] == expected_twitter
+                  c.rules[0]["name"] == i18n.t("default_rules.radar.jp_learner", lang=lang)
+                  and any(r.get("id") == "example-regex" and r.get("name") == expected_twitter for r in c.rules)
                   and c.get("presence", "status_rules")[-1]["name"] == expected_fallback)
 
         # 测试切换语言后：持久化 ui.language，但绝不改写已保存的规则文本；重启后按保存语言启动

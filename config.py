@@ -90,6 +90,26 @@ def default_example_rules(lang=None):
     """生成指定语言（默认当前运行语言）的内置示例雷达规则。"""
     return [
         {
+            "id": "example-jp-learner",
+            "name": t("default_rules.radar.jp_learner", lang=lang),
+            "type": "regex",
+            "pattern": (
+                r"(?:日本語[のをはがも\s]{0,2}(?:まだ|少し|すこし|ちょっと)?(?:勉強|学習|学んで|練習|初心者|片言|カタコト|教えて)"
+                r"|日本語[はが\s]{0,2}(?:少し|すこし|ちょっと)(?:だけ|わかる|分かる|話せ|喋れ|でき|(?=$|[\s、。!！,.／/]))"
+                r"|(?:在学|正在学|学习|自学|练习|想学|初学|刚学|学点)日语"
+                r"|日语[的\s]?(?:学习|自学|练习|初学|入门|小白|备考|考级|N[1-5])"
+                r"|(?:learn(?:ing)?|study(?:ing)?|practic(?:e|ing))\s+(?:a\s+(?:little|bit\s+of)\s+|some\s+|basic\s+)?(?:japanese|jp\b)"
+                r"|(?:a\s+little|a\s+bit\s+of|broken|basic)\s+japanese"
+                r"|(?:japanese|jp)\s+(?:learner|student|beginner)"
+                r"|JLPT\s*N[1-5]"
+                r"|일본어\s*(?:공부|학습|초보|배우는|배우고))"
+            ),
+            "fields": ["bio", "statusDescription"],
+            "color": "#4db8ff",
+            "display": "name",
+            "enabled": True,
+        },
+        {
             "id": "example-regex",
             "name": t("default_rules.radar.twitter", lang=lang),
             "type": "regex",
@@ -160,6 +180,16 @@ def default_example_rules(lang=None):
             "fields": ["bio", "bioLinks"],
             "color": "#ff5c5c",
             "display": "name",
+            "enabled": True,
+        },
+        {
+            "id": "example-special-lang",
+            "name": t("default_rules.radar.special_lang", lang=lang),
+            "type": "language",
+            "languages": ["ase", "tok"],
+            "mode": "any",
+            "color": "#ff5cd6",
+            "display": "hits",
             "enabled": True,
         },
     ]

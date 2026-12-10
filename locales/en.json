@@ -668,6 +668,7 @@
   "matcher.mutual_list_failed": "Failed to fetch mutual friends: {err}",
 
   "default_rules.profile_name": "Default",
+  "default_rules.radar.jp_learner": "Japanese Learner",
   "default_rules.radar.twitter": "Has X (Twitter) Link",
   "default_rules.radar.exclude": "Exclude",
   "default_rules.radar.creator": "VRChat Creator (AI)",
@@ -676,6 +677,7 @@
   "default_rules.radar.mutual": "Mutuals ≥ 5",
   "default_rules.radar.games": "Games",
   "default_rules.radar.rickroll": "Rickroll",
+  "default_rules.radar.special_lang": "Special Languages",
   "default_rules.status.afk": "AFK",
   "default_rules.status.afk_overlay": "AFK",
   "default_rules.status.chatting": "Chatting",

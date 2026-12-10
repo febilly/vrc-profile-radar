@@ -668,6 +668,7 @@
   "matcher.mutual_list_failed": "共通フレンド一覧取得失敗: {err}",
 
   "default_rules.profile_name": "デフォルト",
+  "default_rules.radar.jp_learner": "日本語学習者",
   "default_rules.radar.twitter": "X(Twitter)リンクあり",
   "default_rules.radar.exclude": "除外",
   "default_rules.radar.creator": "VRChatクリエイター(AI)",
@@ -676,6 +677,7 @@
   "default_rules.radar.mutual": "共通フレンド≥5",
   "default_rules.radar.games": "趣味・ゲーム",
   "default_rules.radar.rickroll": "rickroll",
+  "default_rules.radar.special_lang": "特殊な言語",
   "default_rules.status.afk": "AFK",
   "default_rules.status.afk_overlay": "AFK",
   "default_rules.status.chatting": "お話し中",

@@ -668,6 +668,7 @@
   "matcher.mutual_list_failed": "공통 친구 목록 가져오기 실패: {err}",
 
   "default_rules.profile_name": "기본",
+  "default_rules.radar.jp_learner": "일본어 학습자",
   "default_rules.radar.twitter": "X(트위터) 링크 있음",
   "default_rules.radar.exclude": "제외",
   "default_rules.radar.creator": "VRChat 크리에이터(AI)",
@@ -676,6 +677,7 @@
   "default_rules.radar.mutual": "공통 친구≥5",
   "default_rules.radar.games": "관심사-게임",
   "default_rules.radar.rickroll": "rickroll",
+  "default_rules.radar.special_lang": "특수 언어",
   "default_rules.status.afk": "AFK",
   "default_rules.status.afk_overlay": "AFK",
   "default_rules.status.chatting": "대화 중",

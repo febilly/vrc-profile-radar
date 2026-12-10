@@ -282,7 +282,18 @@
   "settings.general.open_failed": "打开失败: {err}",
   "settings.general.backed_up": "已备份到 {path}",
   "settings.general.backup_failed": "备份失败: {err}",
-  "settings.general.version": "版本 v{version}",
+  "settings.general.version": "GitHub · 版本 v{version}",
+  "settings.general.github_tooltip": "打开 GitHub 项目主页",
+
+  "update.badge": "↑ 新版本 v{version}",
+  "update.badge_tooltip": "发现新稳定版本 v{version}，点击打开 GitHub 发布页",
+
+  "star_prompt.message": "觉得 VRC 社交助手好用的话，方便去 GitHub 点个 Star 支持一下吗？",
+  "star_prompt.open_github": "打开 GitHub",
+  "star_prompt.already_starred": "我已 Star",
+  "star_prompt.already_starred_tip": "之后不再弹出此弹窗",
+  "star_prompt.close_tip": "关闭",
+  "star_prompt.thanks": "谢谢！",
 
   "plugins.reload": "重新加载插件",
   "plugins.toggle": "切换启用/禁用",

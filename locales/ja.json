@@ -282,7 +282,18 @@
   "settings.general.open_failed": "開けませんでした: {err}",
   "settings.general.backed_up": "{path} にバックアップしました",
   "settings.general.backup_failed": "バックアップ失敗: {err}",
-  "settings.general.version": "バージョン v{version}",
+  "settings.general.version": "GitHub · バージョン v{version}",
+  "settings.general.github_tooltip": "GitHub プロジェクトページを開く",
+
+  "update.badge": "↑ 新版 v{version}",
+  "update.badge_tooltip": "新しい安定版 v{version} が公開されています。クリックして GitHub リリースページを開く",
+
+  "star_prompt.message": "VRC ソーシャルアシスタントが役に立ったら、GitHub で Star を付けて応援していただけますか？",
+  "star_prompt.open_github": "GitHub を開く",
+  "star_prompt.already_starred": "Star 済み",
+  "star_prompt.already_starred_tip": "今後このポップアップを表示しない",
+  "star_prompt.close_tip": "閉じる",
+  "star_prompt.thanks": "ありがとう！",
 
   "plugins.reload": "プラグイン再読込",
   "plugins.toggle": "有効/無効を切替",

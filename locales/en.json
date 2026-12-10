@@ -282,7 +282,18 @@
   "settings.general.open_failed": "Open failed: {err}",
   "settings.general.backed_up": "Backed up to {path}",
   "settings.general.backup_failed": "Backup failed: {err}",
-  "settings.general.version": "Version v{version}",
+  "settings.general.version": "GitHub · Version v{version}",
+  "settings.general.github_tooltip": "Open GitHub project page",
+
+  "update.badge": "↑ New v{version}",
+  "update.badge_tooltip": "New stable release v{version} available — click to open GitHub Releases",
+
+  "star_prompt.message": "Enjoying VRC Social Assistant? Would you consider giving us a Star on GitHub?",
+  "star_prompt.open_github": "Open GitHub",
+  "star_prompt.already_starred": "I've Starred",
+  "star_prompt.already_starred_tip": "Don't show this prompt again",
+  "star_prompt.close_tip": "Close",
+  "star_prompt.thanks": "Thanks!",
 
   "plugins.reload": "Reload Plugins",
   "plugins.toggle": "Toggle Enable",

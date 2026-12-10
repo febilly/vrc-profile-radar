@@ -13,12 +13,15 @@ import threading
 import time
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
+import webbrowser
 
 import theme
 import i18n
 from i18n import t
-from version import __version__
+from version import GITHUB_REPO_URL, __version__
 import steamvr_autolaunch
+import update_checker
+import usage_tracker
 from theme import BG, BG_INPUT, BORDER, FG, FG_DIM, OK, ERR, WARN
 from languages import (
     fetch_spoken_languages,
@@ -417,6 +420,14 @@ class MainWindow:
         self.lang_combo = None
         self.lang_var = None
         self.lang_icon_lbl = None
+        self.update_badge = None
+        self._available_update = None
+        self._update_check_after = None
+        self._star_bar = None
+        self._star_prompt_state = None
+        self._thanks_popup = None
+        self._thanks_after = None
+        self._usage_tick_after = None
 
         self.top = tk.Toplevel(root)
         self._update_title()
@@ -432,9 +443,12 @@ class MainWindow:
         # 关闭主窗口 = 退出整个程序（悬浮窗一并关闭）
         self.top.protocol("WM_DELETE_WINDOW", self._on_close)
         self.top.bind("<Destroy>", self._on_top_destroy, add="+")
+        self.top.bind("<Unmap>", self._on_top_unmap, add="+")
 
         self._build_ui()
         self._setup_db_lock_watch()
+        self._setup_update_check()
+        self._init_usage_and_star_prompt()
 
     def _build_ui(self, selected_tab_key="radar", selected_radar_sub=0, selected_presence_sub=0):
         config = self.config
@@ -513,8 +527,13 @@ class MainWindow:
         self.notebook.add(self.general_settings_tab, text=" %s " % t("tab.general"))
         self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
 
-        # ---- 右上角语言选择器（顶层 Tab 行最右侧：线框地球图标 + 语言下拉框） ----
+        # ---- 右上角语言选择器（顶层 Tab 行最右侧：新版本提示 + 线框地球图标 + 语言下拉框） ----
         self._build_language_bar()
+
+        # ---- 底部右下角引导 Star 弹窗容器（默认隐藏，不遮挡页面元素） ----
+        self._star_bar = tk.Frame(self.top, bg=BG)
+        if self._star_prompt_state is not None:
+            self._render_star_prompt()
 
         # 恢复切换前的选项卡
         self.select_tab(selected_tab_key)
@@ -563,6 +582,351 @@ class MainWindow:
 
         self.lang_bar.place(relx=1.0, x=-theme.px(12), y=theme.px(11), anchor="ne")
         self.lang_bar.lift()
+        self.update_badge = None
+        if self._available_update is not None:
+            self._render_update_badge(self._available_update)
+
+    # ---- 自动版本更新检测（静默检测，有新稳定版时在语言选择左侧展示可点击提示） ----
+
+    def _setup_update_check(self):
+        if getattr(self.root, "_disable_network_checks", False):
+            return
+        try:
+            self._update_check_after = self.top.after(800, self._start_update_check)
+        except tk.TclError:
+            pass
+
+    def _start_update_check(self):
+        self._update_check_after = None
+        if self._db_lock_destroyed:
+            return
+        update_checker.check_for_update_async(self._on_update_found_bg)
+
+    def _on_update_found_bg(self, info):
+        if self._db_lock_destroyed or not info:
+            return
+        try:
+            self.top.after(0, lambda i=info: self._apply_available_update(i))
+        except (tk.TclError, RuntimeError):
+            pass
+
+    def _apply_available_update(self, info):
+        if self._db_lock_destroyed or not info:
+            return
+        try:
+            if not self.top.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        self._available_update = dict(info)
+        self._render_update_badge(self._available_update)
+
+    def _render_update_badge(self, info):
+        if self.lang_bar is None or self.lang_icon_lbl is None:
+            return
+        if self.update_badge is not None:
+            try:
+                self.update_badge.destroy()
+            except Exception:
+                pass
+            self.update_badge = None
+        ver = str(info.get("version") or "").strip()
+        url = str(info.get("url") or "").strip()
+        if not ver or not url:
+            return
+
+        badge_bg = "#22364d"
+        badge_hover = "#2d4969"
+        badge_fg = "#8cc4ff"
+        badge_fg_hover = "#c2e0ff"
+        badge = tk.Label(
+            self.lang_bar,
+            text=t("update.badge", version=ver),
+            bg=badge_bg,
+            fg=badge_fg,
+            font=(theme.FONT, 8, "bold"),
+            padx=theme.px(8),
+            pady=theme.px(2),
+            cursor="hand2",
+            highlightthickness=1,
+            highlightbackground="#3b5e85",
+            highlightcolor="#3b5e85",
+        )
+        badge.pack(side="left", before=self.lang_icon_lbl, padx=(0, theme.px(10)))
+        badge.bind("<Button-1>", lambda _e, u=url: self._open_external_url(u))
+        badge.bind("<Enter>", lambda _e, b=badge: b.config(bg=badge_hover, fg=badge_fg_hover))
+        badge.bind("<Leave>", lambda _e, b=badge: b.config(bg=badge_bg, fg=badge_fg))
+        theme.add_tooltip(badge, t("update.badge_tooltip", version=ver))
+        self.update_badge = badge
+        self.lang_bar.lift()
+
+    @staticmethod
+    def _open_external_url(url):
+        if not url:
+            return
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
+
+    # ---- 累计使用天数统计 & 右下角引导 Star 弹窗 + 淡出「谢谢」小窗 ----
+
+    def _init_usage_and_star_prompt(self):
+        if self._is_demo or getattr(self.root, "_disable_usage_tracking", False):
+            return
+        self._check_usage_milestone(delay_ms=250)
+        try:
+            self._usage_tick_after = self.top.after(3600 * 1000, self._on_usage_hourly_tick)
+        except tk.TclError:
+            pass
+
+    def _on_usage_hourly_tick(self):
+        self._usage_tick_after = None
+        if self._db_lock_destroyed:
+            return
+        try:
+            if not self.top.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        self._check_usage_milestone(delay_ms=0)
+        try:
+            self._usage_tick_after = self.top.after(3600 * 1000, self._on_usage_hourly_tick)
+        except tk.TclError:
+            pass
+
+    def _check_usage_milestone(self, delay_ms=0):
+        try:
+            usage_tracker.record_active_day(self.config)
+            due = usage_tracker.check_star_prompt(self.config)
+        except Exception:
+            return
+        if not due or self._star_prompt_state is not None:
+            return
+        try:
+            usage_tracker.mark_star_prompt_shown(self.config)
+        except Exception:
+            return
+        if delay_ms > 0:
+            try:
+                self.top.after(
+                    delay_ms,
+                    lambda d=due: self.show_star_prompt(
+                        show_already_starred=d["show_already_starred"],
+                        active_days=d["active_days"],
+                    ),
+                )
+            except tk.TclError:
+                pass
+        else:
+            self.show_star_prompt(
+                show_already_starred=due["show_already_starred"],
+                active_days=due["active_days"],
+            )
+
+    def show_star_prompt(self, show_already_starred=False, active_days=None):
+        """在程序窗口右下角展示引导 Star 弹窗（不自动消失，不遮挡主区域控件）。"""
+        if self._db_lock_destroyed:
+            return
+        self._star_prompt_state = {
+            "show_already_starred": bool(show_already_starred),
+            "active_days": active_days,
+        }
+        self._render_star_prompt()
+
+    def _render_star_prompt(self):
+        if self._star_bar is None or self._star_prompt_state is None:
+            return
+        for child in self._star_bar.winfo_children():
+            child.destroy()
+
+        card_bg = "#252932"
+        card_border = "#425878"
+        card = tk.Frame(
+            self._star_bar,
+            bg=card_bg,
+            highlightthickness=1,
+            highlightbackground=card_border,
+            highlightcolor=card_border,
+            padx=theme.px(12),
+            pady=theme.px(8),
+        )
+        card.pack(side="right", padx=(theme.px(8), theme.px(10)), pady=(0, theme.px(8)))
+
+        top_row = tk.Frame(card, bg=card_bg)
+        top_row.pack(fill="x")
+
+        tk.Label(
+            top_row, text="★", bg=card_bg, fg="#ffd166",
+            font=(theme.FONT, 10, "bold"),
+        ).pack(side="left", anchor="n", padx=(0, theme.px(6)))
+
+        msg_lbl = tk.Label(
+            top_row,
+            text=t("star_prompt.message"),
+            bg=card_bg,
+            fg=FG,
+            font=(theme.FONT, 9),
+            justify="left",
+            anchor="w",
+            wraplength=theme.px(310),
+        )
+        msg_lbl.pack(side="left", fill="x", expand=True)
+
+        close_lbl = tk.Label(
+            top_row,
+            text="×",
+            bg=card_bg,
+            fg=FG_DIM,
+            font=(theme.FONT, 11, "bold"),
+            padx=theme.px(4),
+            cursor="hand2",
+        )
+        close_lbl.pack(side="right", anchor="ne", padx=(theme.px(8), 0))
+        close_lbl.bind("<Button-1>", lambda _e: self._dismiss_star_prompt())
+        close_lbl.bind("<Enter>", lambda _e: close_lbl.config(fg=FG))
+        close_lbl.bind("<Leave>", lambda _e: close_lbl.config(fg=FG_DIM))
+        theme.add_tooltip(close_lbl, t("star_prompt.close_tip"))
+
+        btn_row = tk.Frame(card, bg=card_bg)
+        btn_row.pack(fill="x", pady=(theme.px(8), 0))
+
+        open_btn = btn(btn_row, t("star_prompt.open_github"), self._on_star_open_github, style="Accent.TButton")
+        open_btn.pack(side="right")
+
+        if self._star_prompt_state.get("show_already_starred"):
+            already_btn = btn(btn_row, t("star_prompt.already_starred"), self._on_star_already_starred)
+            already_btn.pack(side="right", padx=(0, theme.px(8)))
+            theme.add_tooltip(already_btn, t("star_prompt.already_starred_tip"))
+
+        if not self._star_bar.winfo_ismapped():
+            if self._content_area is not None:
+                self._star_bar.pack(side="bottom", fill="x", before=self._content_area)
+            else:
+                self._star_bar.pack(side="bottom", fill="x")
+
+    def _dismiss_star_prompt(self):
+        self._star_prompt_state = None
+        if self._star_bar is not None:
+            try:
+                for child in self._star_bar.winfo_children():
+                    child.destroy()
+                self._star_bar.pack_forget()
+            except tk.TclError:
+                pass
+
+    def _on_star_open_github(self):
+        self._dismiss_star_prompt()
+        self._open_external_url(GITHUB_REPO_URL)
+        self.show_thanks_popup()
+
+    def _on_star_already_starred(self):
+        try:
+            usage_tracker.mark_starred_forever(self.config)
+        except Exception:
+            pass
+        self._dismiss_star_prompt()
+        self.show_thanks_popup()
+
+    def _close_thanks_popup(self):
+        if self._thanks_after is not None:
+            try:
+                self.top.after_cancel(self._thanks_after)
+            except Exception:
+                pass
+            self._thanks_after = None
+        tw = self._thanks_popup
+        self._thanks_popup = None
+        if tw is not None:
+            try:
+                if tw.winfo_exists():
+                    tw.destroy()
+            except Exception:
+                pass
+
+    def _on_top_unmap(self, event=None):
+        if event is not None and event.widget is not self.top:
+            return
+        self._close_thanks_popup()
+
+    def show_thanks_popup(self, duration_ms=2400):
+        """在程序右下角弹出简短「谢谢」小窗，弹出即立刻开始平滑淡出，约 2~3 秒自动消失。"""
+        if self._db_lock_destroyed:
+            return
+        self._close_thanks_popup()
+        try:
+            if not self.top.winfo_exists():
+                return
+        except tk.TclError:
+            return
+
+        card_bg = "#252932"
+        card_border = "#425878"
+        try:
+            tw = tk.Toplevel(self.top)
+            tw.wm_overrideredirect(True)
+            try:
+                tw.transient(self.top)
+            except tk.TclError:
+                pass
+            tw.configure(bg=card_border)
+            inner = tk.Frame(tw, bg=card_bg, padx=theme.px(14), pady=theme.px(7))
+            inner.pack(padx=1, pady=1)
+            tk.Label(
+                inner,
+                text=t("star_prompt.thanks"),
+                bg=card_bg,
+                fg="#e8f0ff",
+                font=(theme.FONT, 9, "bold"),
+            ).pack()
+            tw.update_idletasks()
+
+            tw_w = tw.winfo_reqwidth()
+            tw_h = tw.winfo_reqheight()
+            top_x = self.top.winfo_rootx()
+            top_y = self.top.winfo_rooty()
+            top_w = max(self.top.winfo_width(), theme.px(300))
+            top_h = max(self.top.winfo_height(), theme.px(200))
+            x = max(0, top_x + top_w - tw_w - theme.px(18))
+            y = max(0, top_y + top_h - tw_h - theme.px(16))
+            tw.wm_geometry("+%d+%d" % (x, y))
+            try:
+                tw.attributes("-alpha", 0.96)
+            except tk.TclError:
+                pass
+            self._thanks_popup = tw
+        except tk.TclError:
+            return
+
+        step_ms = 50
+        total_steps = max(1, int(duration_ms // step_ms))
+        state = {"step": 0}
+
+        def _fade_tick():
+            self._thanks_after = None
+            if self._db_lock_destroyed or self._thanks_popup is not tw:
+                return
+            try:
+                if not tw.winfo_exists() or not self.top.winfo_exists():
+                    self._close_thanks_popup()
+                    return
+                state["step"] += 1
+                if state["step"] >= total_steps:
+                    self._close_thanks_popup()
+                    return
+                alpha = max(0.0, 0.96 * (1.0 - float(state["step"]) / float(total_steps)))
+                try:
+                    tw.attributes("-alpha", alpha)
+                except tk.TclError:
+                    pass
+                self._thanks_after = self.top.after(step_ms, _fade_tick)
+            except tk.TclError:
+                self._close_thanks_popup()
+
+        try:
+            self._thanks_after = self.top.after(step_ms, _fade_tick)
+        except tk.TclError:
+            self._close_thanks_popup()
 
     def _current_tab_state(self):
         tab_key = "radar"
@@ -646,6 +1010,12 @@ class MainWindow:
             except Exception:
                 pass
             self._content_area = None
+        if self._star_bar is not None:
+            try:
+                self._star_bar.destroy()
+            except Exception:
+                pass
+            self._star_bar = None
         if self._db_lock_banner is not None:
             try:
                 self._db_lock_banner.destroy()
@@ -1009,7 +1379,8 @@ class MainWindow:
         if event is not None and event.widget is not self.top:
             return
         self._db_lock_destroyed = True
-        for attr in ("_db_lock_poll_after", "_db_lock_init_after"):
+        self._close_thanks_popup()
+        for attr in ("_db_lock_poll_after", "_db_lock_init_after", "_update_check_after", "_usage_tick_after"):
             aid = getattr(self, attr, None)
             if aid:
                 try:
@@ -2664,13 +3035,28 @@ class GeneralSettingsTab(_BaseSettingsTab):
     def _footer(self, page, r):
         box = ttk.Frame(page)
         box.grid(row=r, column=0, sticky="we", pady=(2, 0))
-        self.version_label = ttk.Label(
+        normal_font = (theme.FONT, 9)
+        hover_font = (theme.FONT, 9, "underline")
+        self.version_label = tk.Label(
             box,
             text=t("settings.general.version", version=__version__),
-            style="Dim.TLabel",
+            bg=BG,
+            fg=FG_DIM,
+            font=normal_font,
+            cursor="hand2",
             justify="right",
         )
         self.version_label.pack(side="right", anchor="e", padx=(12, 4))
+        self.version_label.bind("<Button-1>", lambda _e: MainWindow._open_external_url(GITHUB_REPO_URL))
+        self.version_label.bind(
+            "<Enter>",
+            lambda _e: self.version_label.config(fg=theme.LINK, font=hover_font),
+        )
+        self.version_label.bind(
+            "<Leave>",
+            lambda _e: self.version_label.config(fg=FG_DIM, font=normal_font),
+        )
+        theme.add_tooltip(self.version_label, t("settings.general.github_tooltip"))
         self.status_label = ttk.Label(box, text=t("settings.radar.footer_hint"), style="Dim.TLabel", justify="left")
         self.status_label.pack(side="left", fill="x", expand=True, padx=(4, 0))
         theme.bind_wraplength(self.status_label, box, pad=160)

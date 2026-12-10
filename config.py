@@ -235,6 +235,13 @@ def _build_default_config(lang=None):
         "startup": {
             "steamvr_autolaunch": False,
         },
+        "usage": {
+            "active_days": 0,
+            "last_active_date": "",
+            "star_prompt_count": 0,
+            "last_prompt_day": 0,
+            "star_dismissed_forever": False,
+        },
         "log_dir": "",
     }
 

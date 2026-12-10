@@ -282,7 +282,18 @@
   "settings.general.open_failed": "열기 실패: {err}",
   "settings.general.backed_up": "{path}에 백업되었습니다",
   "settings.general.backup_failed": "백업 실패: {err}",
-  "settings.general.version": "버전 v{version}",
+  "settings.general.version": "GitHub · 버전 v{version}",
+  "settings.general.github_tooltip": "GitHub 프로젝트 페이지 열기",
+
+  "update.badge": "↑ 새 버전 v{version}",
+  "update.badge_tooltip": "새 안정 버전 v{version}이 출시되었습니다. 클릭하여 GitHub 릴리스 페이지 열기",
+
+  "star_prompt.message": "VRC 소셜 어시스턴트가 마음에 드신다면 GitHub에서 Star로 응원해 주실 수 있을까요?",
+  "star_prompt.open_github": "GitHub 열기",
+  "star_prompt.already_starred": "이미 Star 함",
+  "star_prompt.already_starred_tip": "앞으로 이 팝업을 다시 표시하지 않습니다",
+  "star_prompt.close_tip": "닫기",
+  "star_prompt.thanks": "감사합니다!",
 
   "plugins.reload": "플러그인 새로고침",
   "plugins.toggle": "사용/중지 전환",

@@ -3739,6 +3739,352 @@ def test_version_and_release_tools():
     check("release_tools.py check 校验通过", rt.main(["check"]) == 0)
 
 
+def test_updates_steamvr_usage_and_scroll_ui():
+    print("== 版本更新检测 / SteamVR 自启 / 使用天数 Star 弹窗 / 滚动条与高DPI控件 ==")
+    import json
+    import tempfile
+    import tkinter as tk
+    from tkinter import ttk
+    from unittest.mock import patch
+    import theme
+    import update_checker
+    import steamvr_autolaunch
+    import usage_tracker
+    import version as version_mod
+    from main_window import MainWindow
+
+    # ---- 1. 自动版本更新检测（直连 + 镜像回退 + 预发布过滤 + 静默失败） ----
+    class _FakeResp:
+        def __init__(self, status_code=200, payload=None, url=""):
+            self.status_code = status_code
+            self._payload = payload
+            self.url = url
+
+        def json(self):
+            if isinstance(self._payload, Exception):
+                raise self._payload
+            return self._payload
+
+    # 1a. GitHub API 直连发现新稳定版
+    def _mock_direct_ok(url, **kwargs):
+        if "api.github.com" in url:
+            return _FakeResp(200, {
+                "tag_name": "v1.2.0",
+                "draft": False,
+                "prerelease": False,
+                "html_url": "https://github.com/febilly/vrc-social-assistant/releases/tag/v1.2.0",
+            })
+        raise ConnectionError("unexpected")
+
+    upd = update_checker.check_for_update(current_version="1.0.0", http_get=_mock_direct_ok)
+    check("GitHub API 直连检测到新稳定版 v1.2.0",
+          upd is not None and upd["version"] == "1.2.0" and upd["source"] == "github_api"
+          and upd["url"].endswith("/releases/tag/v1.2.0"), repr(upd))
+
+    # 1b. 已是最新版时不提示更新且不再请求镜像
+    mirror_called = {"n": 0}
+
+    def _mock_up_to_date(url, **kwargs):
+        if "api.github.com" in url and not url.startswith("https://gh"):
+            return _FakeResp(200, {"tag_name": "v1.0.0", "draft": False, "prerelease": False})
+        mirror_called["n"] += 1
+        raise ConnectionError("should not call mirror")
+
+    check("当前已是最新稳定版时返回 None 且不触发镜像",
+          update_checker.check_for_update(current_version="1.0.0", http_get=_mock_up_to_date) is None
+          and mirror_called["n"] == 0)
+
+    # 1c. 预发布 / 草稿版本忽略
+    def _mock_prerelease(url, **kwargs):
+        if "api.github.com" in url and not url.startswith("https://gh"):
+            return _FakeResp(200, {"tag_name": "v2.0.0-beta.1", "draft": False, "prerelease": True})
+        if "data.jsdelivr.com" in url:
+            return _FakeResp(200, {"versions": [{"version": "1.0.0"}, {"version": "2.0.0-rc.1"}]})
+        return _FakeResp(404, {})
+
+    check("预发布版本不触发更新提示",
+          update_checker.check_for_update(current_version="1.0.0", http_get=_mock_prerelease) is None)
+
+    # 1d. GitHub 不可达时自动回退 jsDelivr 镜像检测最新稳定版
+    def _mock_cn_fallback(url, **kwargs):
+        if "github.com" in url and not url.startswith("https://gh"):
+            raise ConnectionError("blocked in CN")
+        if "data.jsdelivr.com" in url:
+            return _FakeResp(200, {
+                "versions": [
+                    {"version": "1.0.0"},
+                    {"version": "1.3.0-alpha.1"},
+                    {"version": "1.1.5"},
+                ]
+            })
+        return _FakeResp(500, {})
+
+    upd_cn = update_checker.check_for_update(current_version="1.0.0", http_get=_mock_cn_fallback)
+    check("GitHub 不可达时自动切换镜像检测并过滤预发布版",
+          upd_cn is not None and upd_cn["version"] == "1.1.5" and upd_cn["source"] == "jsdelivr",
+          repr(upd_cn))
+
+    # 1e. 全部源均失败时静默返回 None 不抛异常
+    def _mock_all_fail(url, **kwargs):
+        raise TimeoutError("offline")
+
+    check("无网络或全部源失败时静默返回 None",
+          update_checker.check_for_update(current_version="1.0.0", http_get=_mock_all_fail) is None)
+
+    # ---- 2. SteamVR 启动自动开启 ----
+    tmpdir = tempfile.mkdtemp()
+    try:
+        data_dir = os.path.join(tmpdir, "app_data")
+        steam_cfg = os.path.join(tmpdir, "steam_config")
+        os.makedirs(data_dir, exist_ok=True)
+        os.makedirs(steam_cfg, exist_ok=True)
+        # 预先写入已有第三方 manifest，验证开启/关闭时完整保留
+        existing_manifest = r"C:\OtherApp\other.vrmanifest"
+        with open(os.path.join(steam_cfg, "appconfig.json"), "w", encoding="utf-8") as f:
+            json.dump({"manifest_paths": [existing_manifest]}, f)
+
+        ok_on, err_on = steamvr_autolaunch.set_steamvr_autolaunch(
+            True, data_dir, steam_config_dir=steam_cfg,
+            launch_command=(r"C:\Apps\VRCSocialAssistant.exe", r"C:\Apps", ""),
+        )
+        check("开启随 SteamVR 自动启动成功", ok_on and err_on == "", repr((ok_on, err_on)))
+        check("SteamVR 自动启动状态检测为已开启",
+              steamvr_autolaunch.get_steamvr_autolaunch_status(data_dir, steam_config_dir=steam_cfg))
+        with open(os.path.join(data_dir, steamvr_autolaunch.MANIFEST_FILENAME), "r", encoding="utf-8") as f:
+            mf = json.load(f)
+        check("生成的 vrmanifest 为 dashboard overlay 且路径正确",
+              mf["applications"][0]["is_dashboard_overlay"] is True
+              and mf["applications"][0]["binary_path_windows"].endswith("VRCSocialAssistant.exe"),
+              repr(mf))
+        with open(os.path.join(steam_cfg, "appconfig.json"), "r", encoding="utf-8") as f:
+            ac = json.load(f)
+        check("appconfig.json 保留原有 manifest 并添加本程序 manifest",
+              existing_manifest in ac["manifest_paths"] and len(ac["manifest_paths"]) == 2, repr(ac))
+
+        ok_off, err_off = steamvr_autolaunch.set_steamvr_autolaunch(
+            False, data_dir, steam_config_dir=steam_cfg,
+        )
+        check("关闭随 SteamVR 自动启动成功", ok_off and err_off == "")
+        check("关闭后状态检测为未开启且保留其他 manifest",
+              not steamvr_autolaunch.get_steamvr_autolaunch_status(data_dir, steam_config_dir=steam_cfg))
+        with open(os.path.join(steam_cfg, "appconfig.json"), "r", encoding="utf-8") as f:
+            ac2 = json.load(f)
+        check("关闭后原有第三方 manifest 仍完整保留", ac2["manifest_paths"] == [existing_manifest], repr(ac2))
+
+        ok_miss, err_miss = steamvr_autolaunch.set_steamvr_autolaunch(
+            True, data_dir, steam_config_dir=os.path.join(tmpdir, "nonexistent_steam"),
+        )
+        check("未安装 SteamVR 时开启返回 steamvr_not_found",
+              ok_miss is False and err_miss == "steamvr_not_found", repr((ok_miss, err_miss)))
+
+        # ---- 3. 累计使用天数统计与 Star 弹窗调度 ----
+        cfg = config_mod.Config(os.path.join(tmpdir, "usage_cfg.json"))
+        check("默认配置随 SteamVR 自启为关闭",
+              cfg.get("startup", "steamvr_autolaunch", default=True) is False)
+
+        # 同一天重复打开只计 1 天
+        inc1, st1 = usage_tracker.record_active_day(cfg, today="2026-12-01")
+        inc2, st2 = usage_tracker.record_active_day(cfg, today="2026-12-01")
+        check("同一自然日多次打开仅计入 1 天", inc1 is True and inc2 is False and st2["active_days"] == 1)
+        check("第 1 天不触发 Star 弹窗", usage_tracker.check_star_prompt(cfg) is None)
+
+        # 跳日后补满至 6 天仍不触发
+        for d in ("2026-12-03", "2026-12-04", "2026-12-07", "2026-12-08", "2026-12-10"):
+            usage_tracker.record_active_day(cfg, today=d)
+        check("累计 6 天（跳过未打开日期）时不触发 Star 弹窗",
+              cfg.get("usage", "active_days") == 6 and usage_tracker.check_star_prompt(cfg) is None)
+
+        # 第 7 个使用日触发第 1 次弹窗（不显示「我已 Star」）
+        usage_tracker.record_active_day(cfg, today="2026-12-12")
+        due1 = usage_tracker.check_star_prompt(cfg)
+        check("累计满 7 天触发第 1 次弹窗且无「我已 Star」按钮",
+              due1 is not None and due1["prompt_number"] == 1 and due1["show_already_starred"] is False,
+              repr(due1))
+        usage_tracker.mark_star_prompt_shown(cfg)
+        check("同日记录已展示后不重复弹出", usage_tracker.check_star_prompt(cfg) is None)
+
+        # 再累计 7 个使用日（共 14 天）触发第 2 次弹窗（显示「我已 Star」）
+        for day_num in range(13, 20):
+            usage_tracker.record_active_day(cfg, today="2026-12-%02d" % day_num)
+        due2 = usage_tracker.check_star_prompt(cfg)
+        check("再满 7 天（第 14 天）触发第 2 次弹窗并包含「我已 Star」按钮",
+              due2 is not None and due2["prompt_number"] == 2 and due2["show_already_starred"] is True,
+              repr(due2))
+        usage_tracker.mark_star_prompt_shown(cfg)
+
+        # 点击「我已 Star」后永久不再弹出
+        usage_tracker.mark_starred_forever(cfg)
+        for day_num in range(20, 30):
+            usage_tracker.record_active_day(cfg, today="2026-12-%02d" % day_num)
+        check("点击「我已 Star」后后续无论再用多少天都不再弹出",
+              usage_tracker.check_star_prompt(cfg) is None)
+
+        # ---- 4. 高 DPI 控件 / 滚动条自动隐藏与防越界 / 更新提示 / GitHub 链接 / Star 弹窗 UI ----
+        root = tk.Tk()
+        root.withdraw()
+        root._disable_network_checks = True
+        root._disable_usage_tracking = True
+        try:
+            theme.init_scaling(root)
+            theme.apply_dark_style(root)
+            s = ttk.Style(root)
+
+            # 4a. Spinbox DPI 感知箭头与 Scale 缩放
+            sp_arrow = s.lookup("TSpinbox", "arrowsize")
+            check("TSpinbox 显式配置了 DPI 感知 arrowsize",
+                  int(sp_arrow) == theme.px(12), repr((sp_arrow, theme.px(12))))
+            sp_layout = str(s.layout("TSpinbox"))
+            check("TSpinbox 已安装高 DPI 自定义上下箭头元素",
+                  "Dark.Spinbox.uparrow" in sp_layout and "Dark.Spinbox.downarrow" in sp_layout,
+                  sp_layout[:120])
+
+            # 4b. ScrollableFrame 短内容自动隐藏滚动条且锁死在顶部，长内容显示且限幅
+            sf_top = tk.Toplevel(root)
+            sf_top.geometry("320x240+30000+30000")
+            sf = theme.ScrollableFrame(sf_top)
+            sf.pack(fill="both", expand=True)
+            ttk.Label(sf.inner, text="Short").pack()
+            sf_top.update()
+            sf._on_scrollbar_cmd("moveto", 0.6)
+            sf_top.update()
+            check("不可滚动容器自动隐藏滚动条且拖动无法露出空白",
+                  sf.is_scrollable is False
+                  and not sf.scrollbar.winfo_ismapped()
+                  and sf.canvas.yview() == (0.0, 1.0),
+                  repr((sf.is_scrollable, sf.scrollbar.winfo_ismapped(), sf.canvas.yview())))
+
+            for idx in range(35):
+                ttk.Label(sf.inner, text="Item %d" % idx).pack()
+            sf_top.update()
+            sf.sync()
+            sf_top.update()
+            sf._on_scrollbar_cmd("moveto", 1.5)
+            sf_top.update()
+            yv_end = sf.canvas.yview()
+            check("可滚动容器自动显示滚动条且滚动限幅不越界",
+                  sf.is_scrollable is True
+                  and bool(sf.scrollbar.winfo_ismapped())
+                  and yv_end[0] > 0.0 and abs(yv_end[1] - 1.0) < 0.02,
+                  repr((sf.is_scrollable, sf.scrollbar.winfo_ismapped(), yv_end)))
+            sf_top.destroy()
+
+            # 4c. MainWindow 更新提示、GitHub 版本链接、Star 弹窗与淡出「谢谢」小窗
+            cfg_ui = config_mod.Config(os.path.join(tmpdir, "mw_ui.json"), initial_language="zh")
+            cache = CacheStore(":memory:")
+            m = Matcher(cfg_ui, cache, api=None)
+            opened_urls = []
+            with patch("main_window.webbrowser.open", side_effect=lambda u: opened_urls.append(u)):
+                win = MainWindow(root, cfg_ui, m, apply_hooks=[])
+                win.top.geometry("%dx%d+30000+30000" % (int(820 * theme.SCALE), int(640 * theme.SCALE)))
+                root.update()
+
+                check("无新版本时顶部不显示更新提示", win.update_badge is None)
+                rel_url = "https://github.com/febilly/vrc-social-assistant/releases/tag/v1.9.0"
+                win._apply_available_update({"version": "1.9.0", "tag": "v1.9.0", "url": rel_url})
+                root.update()
+                check("有新稳定版时在语言选择左侧展示更新提示",
+                      win.update_badge is not None
+                      and "1.9.0" in win.update_badge.cget("text")
+                      and win.update_badge.winfo_x() < win.lang_icon_lbl.winfo_x(),
+                      repr((win.update_badge.cget("text") if win.update_badge else None,)))
+
+                # 点击版本提示打开对应发布页
+                win._open_external_url(rel_url)
+                check("点击更新提示打开新版本发布页", opened_urls[-1] == rel_url)
+
+                # 通用设置右下角 GitHub · 版本 链接
+                win.select_tab("general")
+                root.update()
+                ver_text = win.general_settings_tab.version_label.cget("text")
+                check("通用设置右下角显示 GitHub · 版本号",
+                      ver_text.startswith("GitHub") and version_mod.__version__ in ver_text, repr(ver_text))
+
+                # Star 弹窗第 1 次：仅打开 GitHub 按钮 + 关闭按钮，不遮挡 notebook
+                win.show_star_prompt(show_already_starred=False, active_days=7)
+                root.update()
+                star_btns_1 = [
+                    w.cget("text") for w in win._star_bar.winfo_children()[0].winfo_children()[-1].winfo_children()
+                    if w.winfo_class() == "TButton"
+                ]
+                check("第 1 次 Star 弹窗仅包含「打开 GitHub」按钮且位于主区域下方不遮挡",
+                      len(star_btns_1) == 1
+                      and bool(win._star_bar.winfo_ismapped())
+                      and win._star_bar.winfo_y() >= win._content_area.winfo_y() + win._content_area.winfo_height() - 2,
+                      repr((star_btns_1, win._star_bar.winfo_y(), win._content_area.winfo_height())))
+
+                # 第 2 次弹窗包含「打开 GitHub」与「我已 Star」按钮
+                win.show_star_prompt(show_already_starred=True, active_days=14)
+                root.update()
+                star_btns_2 = [
+                    w.cget("text") for w in win._star_bar.winfo_children()[0].winfo_children()[-1].winfo_children()
+                    if w.winfo_class() == "TButton"
+                ]
+                check("第 2 次 Star 弹窗包含「打开 GitHub」与「我已 Star」两个按钮",
+                      len(star_btns_2) == 2, repr(star_btns_2))
+
+                # 点击「打开 GitHub」关闭弹窗、打开项目页并立即展示淡出「谢谢」小窗
+                win._on_star_open_github()
+                root.update()
+                check("点击「打开 GitHub」后打开仓库主页、关闭弹窗并弹出淡出「谢谢」小窗",
+                      opened_urls[-1] == version_mod.GITHUB_REPO_URL
+                      and not win._star_bar.winfo_ismapped()
+                      and win._thanks_popup is not None and win._thanks_popup.winfo_exists())
+
+                # 点击「我已 Star」永久关闭后续弹窗并弹出「谢谢」小窗
+                win.show_star_prompt(show_already_starred=True, active_days=14)
+                root.update()
+                win._on_star_already_starred()
+                root.update()
+                check("点击「我已 Star」后持久化不再弹出并展示「谢谢」小窗",
+                      cfg_ui.get("usage", "star_dismissed_forever") is True
+                      and not win._star_bar.winfo_ismapped()
+                      and win._thanks_popup is not None and win._thanks_popup.winfo_exists())
+
+                # 模态子弹窗（如新建配置）仅锁定主窗口且不锁死独立悬浮窗，悬浮窗仍可拖动
+                import sys as _sys
+                from main_window import _ProfileCreateDialog
+                from overlay import Overlay
+                ov = Overlay(root, cfg_ui, m, open_main=lambda tab=None: None, on_quit=lambda: None)
+                root.update()
+                dlg = _ProfileCreateDialog(win.profiles_tab, default_name="测试配置")
+                root.update()
+                check("新建配置弹窗不使用应用级 grab_set（不拦截悬浮窗事件）",
+                      dlg.grab_current() is None)
+                if _sys.platform == "win32":
+                    import ctypes
+                    u32 = ctypes.windll.user32
+                    h_main = theme._win32_top_hwnd(win.top)
+                    h_ov = theme._win32_top_hwnd(ov.top)
+                    h_dlg = theme._win32_top_hwnd(dlg)
+                    check("弹窗打开期间：主窗口模态禁用，对话框与悬浮窗均保持可用",
+                          u32.IsWindowEnabled(h_main) == 0
+                          and u32.IsWindowEnabled(h_dlg) == 1
+                          and u32.IsWindowEnabled(h_ov) == 1,
+                          repr((u32.IsWindowEnabled(h_main), u32.IsWindowEnabled(h_dlg), u32.IsWindowEnabled(h_ov))))
+                dlg.destroy()
+                root.update()
+                if _sys.platform == "win32":
+                    check("弹窗关闭后主窗口自动恢复可用状态",
+                          ctypes.windll.user32.IsWindowEnabled(theme._win32_top_hwnd(win.top)) == 1)
+                ov.destroy()
+
+                win.top.destroy()
+            cache.close()
+        finally:
+            try:
+                for aid in root.tk.call("after", "info"):
+                    try:
+                        root.after_cancel(aid)
+                    except Exception:
+                        pass
+                root.update()
+            except Exception:
+                pass
+            root.destroy()
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 def run():
     from unittest.mock import patch
     import i18n
@@ -3777,6 +4123,7 @@ def run():
     test_i18n()
     test_multilang_ui_layout()
     test_version_and_release_tools()
+    test_updates_steamvr_usage_and_scroll_ui()
     print("\n结果: %d 通过, %d 失败" % (PASS, FAIL))
     return FAIL == 0
 
